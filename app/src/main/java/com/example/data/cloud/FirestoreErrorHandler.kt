@@ -28,19 +28,18 @@ fun logFirestoreError(
 ): FirestoreErrorInfo {
     val currentUser = auth?.currentUser
     val payload = JSONObject().apply {
-        put("error", error.message ?: error.javaClass.simpleName)
+        put("error", error.javaClass.simpleName)
         put("operationType", operationType.name.lowercase())
         put("path", path ?: JSONObject.NULL)
         put(
             "authInfo",
             JSONObject().apply {
                 put("userId", currentUser?.uid ?: JSONObject.NULL)
-                put("email", currentUser?.email ?: JSONObject.NULL)
                 put("emailVerified", currentUser?.isEmailVerified ?: false)
             }
         )
     }
-    Log.e("FirestoreError", payload.toString(), error)
+    Log.e("FirestoreError", payload.toString())
     return FirestoreErrorInfo(
         error = error.message ?: "Unknown Firestore error",
         operationType = operationType,

@@ -22,6 +22,7 @@ object OpsNotificationHelper {
 
     const val EXTRA_NAV_TARGET = "nav_target"
     const val EXTRA_REMINDER_ID = "reminder_id"
+    const val EXTRA_DIGEST_ACTION = "digest_action"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -122,5 +123,44 @@ object OpsNotificationHelper {
             .build()
 
         NotificationManagerCompat.from(context).notify(reminder.id.hashCode(), notification)
+    }
+
+    fun showDailyDigestPromptNotification(
+        context: Context,
+        title: String,
+        message: String,
+        alreadySent: Boolean
+    ) {
+        ensureChannels(context)
+        if (!hasNotificationPermission(context)) return
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_NAV_TARGET, "reports")
+            if (!alreadySent) {
+                putExtra(EXTRA_DIGEST_ACTION, "send_digest")
+            }
+        }
+        val openPending = PendingIntent.getActivity(
+            context,
+            19002,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ROUTINES)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+
+        if (!alreadySent) {
+            builder.addAction(0, "Review & Send Now", openPending)
+        }
+
+        NotificationManagerCompat.from(context).notify(19002, builder.build())
     }
 }

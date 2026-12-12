@@ -17,7 +17,7 @@ package com.example.data.db
 object KeyRegisterBacklogSeed {
 
     private val RED_NOT_YET_RETURNED_SIS = setOf(1283, 1634, 1643)
-    private val RED_ACTIVE_ISSUED_SIS = setOf(1638, 1639, 1644, 1645)
+    private val RED_ACTIVE_ISSUED_SIS = emptySet<Int>()
     private val WORK_ORDER_REGEX = Regex("""(?:work order(?:\s*no\.?)?\s*#?\s*|#)(\d{5,})""", RegexOption.IGNORE_CASE)
 
     fun buildKeyRegisterBacklog(): List<KeyRegisterEntity> {
@@ -81,7 +81,7 @@ object KeyRegisterBacklogSeed {
                 when {
                     issuedToRaw.startsWith("T-", ignoreCase = true) -> {
                         qidOrNote = issuedToRaw
-                        issuedToDisplay = if (issuedByRaw.isNotBlank()) issuedByRaw else issuedToRaw
+                        issuedToDisplay = issuedToRaw
                     }
                     issuedToRaw.contains("pending", ignoreCase = true) -> {
                         qidOrNote = if (issuedByRaw.isNotBlank()) {
@@ -579,17 +579,22 @@ object KeyRegisterBacklogSeed {
     private const val CHUNK_TAIL = """
 1|-|-|M-C15-21|Key|Move out|-|T-0035439 / Mr. Rodel Cabrales|10/31/2026|2:00PM|Unnumbered row after SI 1567 • 1 Key returned
 1283|7/7/2026|9:05AM|M-B09-12|Key|Key duplication- Ref work order no. 3797715|Mr. Rodel Cabrales|Mr. Emmanuel Ssali|-|-|1 Key not yet returned
-1634|11/26/2026|09:24AM|M-A04-16|1 Key|Refurbishment Cleaning|Mr. Israel Agbofa|Mr. Mansu Khan|-|-|1 Key not yet returned
+1634|11/26/2026|09:24AM|M-A04-16|1 Key|Refurbishment Cleaning|Mr. Israel Agbofa|Mr. Mansu Khan|-|-|Paper SI 1561 • 1 Key not yet returned
 1635|11/26/2026|11:28AM|Store Near Gate Exit|4 Keys|Opening|Mr. Charles|Mr. Israel Agbofa|11/26/2026|12:11PM|4 Keys returned
 1636|11/26/2026|12:26PM|M-C13-16|2 Keys|Viewing|Mr. Charles|Mr. Israel Agbofa|11/26/2026|12:42PM|2 Keys returned
 1637|11/26/2026|12:26PM|M-C15-21|1 Key|Viewing|Mr. Charles|Mr. Israel Agbofa|11/26/2026|12:42PM|1 Key returned
-1638|11/26/2026|08:38AM|M-E25-34|2 Keys|Move in|Mr. Shajith|Pending T-code|-|-|Move-In Keys Given to Client • Pending T-code from Mr. Shajith
-1639|11/26/2026|10:08AM|M-C13-47|3 Keys|Move in|Mr. Shajith|Pending T-code|-|-|Move-In Keys Given to Client • Pending T-code from Mr. Shajith
+1638|11/26/2026|08:38AM|M-E25-34|2 Keys|Move in|Mr. Shajith|T-0066006|-|-|Paper SI 1565 • Move-in keys issued to client (T-0066006)
+1639|11/26/2026|10:08AM|M-C13-47|3 Keys|Move in|Mr. Shajith|T-0066127|-|-|Paper SI 1566 • Move-in keys issued to client (T-0066127)
 1640|11/26/2026|12:40PM|M-A04-16|1 Key|PM Inspection|Mr. Charles|PM Shajith|11/26/2026|13:05PM|1 Key returned
 1641|11/26/2026|12:40PM|M-D18-41|1 Key|PM Inspection|Mr. Charles|PM Shajith|11/26/2026|13:05PM|1 Key returned
 1642|11/26/2026|12:46PM|M-F30-18|1 Key|PM Inspection|Mr. Charles|PM Shajith|11/26/2026|13:05PM|1 Key returned
-1643|11/26/2026|13:36PM|M-F30-18|1 Key|Refurbishment|Mr. Aqib Rehman|Mr. Noor Alam|-|-|1 Key not yet returned
-1644|11/26/2026|14:34PM|M-D20-13|1 Key|Move in|Mr. Shajith|Pending T-code (Mr. Shajith)|-|-|Move-In Keys Given to Client • Pending T-code from Mr. Shajith
-1645|11/26/2026|14:35PM|M-A01-35|2 Keys|Move in|Mr. Shajith|Pending T-code (Mr. Shajith)|-|-|Move-In Keys Given to Client • Pending T-code from Mr. Shajith
+1643|11/26/2026|13:36PM|M-F30-18|1 Key|Refurbishment|Mr. Aqib Rehman|Mr. Noor Alam|-|-|Paper SI 1569 • 1 Key not yet returned
+1644|11/26/2026|14:34PM|M-D20-13|1 Key|Move in|Mr. Shajith|T-0065824|-|-|Paper SI 1567 • Move-in keys issued to client (T-0065824)
+1645|11/26/2026|14:35PM|M-A01-35|2 Keys|Move in|Mr. Shajith|T-0066053|-|-|Paper SI 1568 • Move-in keys issued to client (T-0066053)
+1646|11/28/2026|10:35AM|M-A02-46|3 Keys|Move in|Mr. Shajith|T-0066198|-|-|Paper SI 1574 • 3 Keys issued (Move-in to Client)
+1647|11/28/2026|10:38AM|M-D18-41|1 Key|Refurbishment|Aqib|Faizan|11/28/2026|5:30PM|Paper SI 1575 • Returned at 17:30
+1648|11/28/2026|10:38AM|M-D20-44|1 Key|Refurbishment|Aqib|Faizan|11/28/2026|5:30PM|Paper SI 1576 • Returned at 17:30
+1649|11/28/2026|11:10AM|M-F30-28|1 Key|Leak Rectification|Israel|Israel|11/28/2026|11:45AM|Paper SI 1577 • 1 Key returned
+1650|11/28/2026|2:00PM|M-F30-18|2 Keys (1 key remaining)|Move in|Mr. Shajith|T-0066321|-|-|Paper SI 1578 • 2 Keys issued, 1 key remaining (Move-in to Client)
 """
 }

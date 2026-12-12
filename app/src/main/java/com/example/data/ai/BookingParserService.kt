@@ -7,7 +7,10 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Log
+import com.example.data.OpsDateTime
+import com.example.data.sync.LocalFolderArchiveManager
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.content
@@ -26,46 +29,57 @@ import kotlin.math.roundToInt
 private const val TAG = "BookingParserService"
 
 data class ParsedBookingDraft(
-    val sport: String = "PADEL",
-    val date: String = "26/11/2026",
-    val time: String = "18:00 - 19:00",
+    val sport: String = "",
+    val date: String = "",
+    val time: String = "",
     val name: String = "",
     val unitDetails: String = "",
-    val discount: String = "FREE",
+    val discount: String = "",
     val referenceNo: String = "",
-    val durationPlayed: Double = 1.0,
+    val durationPlayed: Double = 0.0,
     val remarks: String = "",
-    val attachmentPath: String? = null
+    val attachmentPath: String? = null,
+    val needsReview: Boolean = true
 )
 
 class BookingParserService(private val context: Context) {
 
-    private val bookingSchema = Schema.obj(
-        properties = mapOf(
-            "sport" to Schema.enumeration(
-                values = listOf("FOOTBALL", "PADEL"),
-                description = "Sport type: FOOTBALL or PADEL"
+    private val bookingSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "sport" to Schema.enumeration(
+                    values = listOf("FOOTBALL", "PADEL"),
+                    description = "Sport type: FOOTBALL or PADEL"
+                ),
+                "date" to Schema.string(description = "Booking date in dd/MM/yyyy format, e.g. ${OpsDateTime.todayDisplay()}"),
+                "time" to Schema.string(description = "Time slot, e.g. 18:00 - 19:30"),
+                "name" to Schema.string(description = "Resident or player full name"),
+                "unitDetails" to Schema.string(description = "Masaken Mesaimeer unit code such as M-A04-16 or flat details"),
+                "discount" to Schema.string(description = "Discount label, usually FREE"),
+                "referenceNo" to Schema.string(description = "Booking reference or T-code"),
+                "durationPlayed" to Schema.double(description = "Duration played in hours, e.g. 1.0 or 1.5"),
+                "remarks" to Schema.string(description = "Any operational remarks from the booking")
             ),
-            "date" to Schema.string(description = "Booking date in dd/MM/yyyy format, e.g. 26/11/2026"),
-            "time" to Schema.string(description = "Time slot, e.g. 18:00 - 19:30"),
-            "name" to Schema.string(description = "Resident or player full name"),
-            "unitDetails" to Schema.string(description = "Masaken Mesaimeer unit code such as M-A04-16 or flat details"),
-            "discount" to Schema.string(description = "Discount label, usually FREE"),
-            "referenceNo" to Schema.string(description = "Booking reference or T-code"),
-            "durationPlayed" to Schema.double(description = "Duration played in hours, e.g. 1.0 or 1.5"),
-            "remarks" to Schema.string(description = "Any operational remarks from the booking")
-        ),
-        optionalProperties = listOf("discount", "referenceNo", "remarks")
-    )
+            optionalProperties = listOf("discount", "referenceNo", "remarks")
+        )
+    }
 
-    private val visionModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+    @Volatile
+    private var cachedVisionModel: Pair<String, GenerativeModel>? = null
+
+    private fun currentVisionModel(): GenerativeModel {
+        val modelName = AiModelConfig.currentModelName()
+        val existing = cachedVisionModel
+        if (existing != null && existing.first == modelName) return existing.second
+        val created = Firebase.ai.generativeModel(
+            modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = bookingSchema
             }
         )
+        cachedVisionModel = modelName to created
+        return created
     }
 
     fun isOnline(): Boolean {
@@ -79,8 +93,15 @@ class BookingParserService(private val context: Context) {
         try {
             val dir = File(context.filesDir, "attachments").apply { mkdirs() }
             val outFile = File(dir, "booking_${System.currentTimeMillis()}.jpg")
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use { input ->
-                val rawBitmap = BitmapFactory.decodeStream(input) ?: return@withContext null
+                BitmapFactory.decodeStream(input, null, bounds)
+            } ?: return@withContext null
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = LocalFolderArchiveManager.calculateInSampleSize(bounds.outWidth, bounds.outHeight, 1600)
+            }
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val rawBitmap = BitmapFactory.decodeStream(input, null, opts) ?: return@withContext null
                 val scaled = scaleDownIfNeeded(rawBitmap, 1600)
                 FileOutputStream(outFile).use { fos ->
                     scaled.compress(Bitmap.CompressFormat.JPEG, 86, fos)
@@ -89,67 +110,96 @@ class BookingParserService(private val context: Context) {
                 scaled.recycle()
             } ?: return@withContext null
             outFile.absolutePath
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed saving picked booking photo", e)
             null
         }
     }
 
-    fun parseTextOffline(rawText: String, attachmentPath: String? = null): ParsedBookingDraft {
-        val text = rawText.trim()
-        val lower = text.lowercase(Locale.ROOT)
+    fun parseTextOffline(rawText: String, attachmentPath: String? = null): ParsedBookingDraft =
+        Companion.parseTextOffline(rawText, attachmentPath)
 
-        val sport = when {
-            lower.contains("football") || lower.contains("soccer") || lower.contains("pitch") || lower.contains("fb") -> "FOOTBALL"
-            else -> "PADEL"
+    companion object {
+        fun parseTextOffline(rawText: String, attachmentPath: String? = null): ParsedBookingDraft {
+            val text = rawText.trim()
+            val lower = text.lowercase(Locale.ROOT)
+
+            val sport = when {
+                lower.contains("football") || lower.contains("soccer") || lower.contains("pitch") || Regex("""\bfb\b""").containsMatchIn(lower) -> "FOOTBALL"
+                lower.contains("padel") || lower.contains("paddle") -> "PADEL"
+                else -> ""
+            }
+
+            val unitRegex = Regex("""\b(?:[Mm]{1,2}-)?[A-Za-z]\d{2}-\d{2}\b""")
+            val unitMatch = unitRegex.find(text)?.value?.uppercase(Locale.ROOT) ?: ""
+
+            val dateRegex = Regex("""\b(\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b""")
+            val rawDate = dateRegex.find(text)?.value.orEmpty()
+            val dateRes = if (rawDate.isNotBlank()) OpsDateTime.parseFormDateToIso(rawDate) else null
+            val parsedDate = when {
+                dateRes == null -> ""
+                dateRes.isIso -> OpsDateTime.formatForDisplay(dateRes.value)
+                else -> dateRes.value
+            }
+
+            val timeRangeRegex = Regex("""\b(\d{1,2}:\d{2}\s*(?:am|pm)?\s*[-–to]+\s*\d{1,2}:\d{2}\s*(?:am|pm)?)\b""", RegexOption.IGNORE_CASE)
+            val singleTimeRegex = Regex("""\b(\d{1,2}:\d{2})\b""")
+            val timeRange = timeRangeRegex.find(text)?.value?.trim()
+                ?: singleTimeRegex.find(text)?.value?.trim()
+                ?: ""
+
+            val refRegex = Regex("""\b(T-[A-Z0-9-]+|REF[-:\s]*[A-Z0-9-]+)\b""", RegexOption.IGNORE_CASE)
+            val refNo = refRegex.find(text)?.value?.uppercase(Locale.ROOT)?.replace("REF:", "")?.trim() ?: ""
+
+            val durationFromHours = Regex("""(\d+(?:\.\d+)?)\s*(?:hrs?|hours?)\b""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+            val durationFromMins = Regex("""(\d+)\s*(?:mins?|minutes?)\b""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.div(60.0)
+            val rawDuration = durationFromHours ?: durationFromMins
+            val duration = rawDuration?.let { ((it * 2.0).roundToInt() / 2.0).coerceIn(0.5, 24.0) } ?: 0.0
+
+            val discount = when {
+                lower.contains("paid") && !lower.contains("free") -> "PAID"
+                lower.contains("free") -> "FREE"
+                else -> ""
+            }
+
+            val nameLine = Regex("""(?:name|player|booked by|resident)\s*[:\-]\s*([^\n,]+)""", RegexOption.IGNORE_CASE)
+                .find(text)?.groupValues?.getOrNull(1)?.trim()
+                ?: text.lines().firstOrNull { line ->
+                    val l = line.trim()
+                    l.isNotBlank() &&
+                        !l.contains("padel", true) &&
+                        !l.contains("football", true) &&
+                        !dateRegex.containsMatchIn(l) &&
+                        !timeRangeRegex.containsMatchIn(l) &&
+                        !unitRegex.containsMatchIn(l)
+                }?.trim() ?: ""
+
+            val remarks = text.replace("\n", " ").trim()
+            val needsReview = sport.isBlank() ||
+                parsedDate.isBlank() ||
+                (dateRes?.needsReview == true) ||
+                timeRange.isBlank() ||
+                nameLine.isBlank() ||
+                unitMatch.isBlank() ||
+                discount.isBlank() ||
+                duration <= 0.0
+
+            return ParsedBookingDraft(
+                sport = sport,
+                date = parsedDate,
+                time = timeRange,
+                name = nameLine,
+                unitDetails = unitMatch,
+                discount = discount,
+                referenceNo = refNo,
+                durationPlayed = duration,
+                remarks = remarks,
+                attachmentPath = attachmentPath,
+                needsReview = needsReview
+            )
         }
-
-        val unitRegex = Regex("""\b[Mm]-?[A-Za-z]\d{2}-\d{2}\b|\b[A-Za-z]\d{2}-\d{2}\b""")
-        val unitMatch = unitRegex.find(text)?.value?.uppercase(Locale.ROOT)?.let {
-            if (it.startsWith("M-")) it else if (it.startsWith("M")) "M-${it.drop(1)}" else "M-$it"
-        } ?: ""
-
-        val dateRegex = Regex("""\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b""")
-        val dateMatch = dateRegex.find(text)?.value?.replace('-', '/') ?: "26/11/2026"
-
-        val timeRangeRegex = Regex("""\b(\d{1,2}:\d{2}\s*(?:am|pm)?\s*[-–to]+\s*\d{1,2}:\d{2}\s*(?:am|pm)?)\b""", RegexOption.IGNORE_CASE)
-        val singleTimeRegex = Regex("""\b(\d{1,2}:\d{2})\b""")
-        val timeRange = timeRangeRegex.find(text)?.value ?: singleTimeRegex.find(text)?.value?.let { "$it - ${addOneHour(it)}" } ?: "18:00 - 19:00"
-
-        val refRegex = Regex("""\b(T-[A-Z0-9-]+|REF[-:\s]*[A-Z0-9-]+)\b""", RegexOption.IGNORE_CASE)
-        val refNo = refRegex.find(text)?.value?.uppercase(Locale.ROOT)?.replace("REF:", "")?.trim() ?: ""
-
-        val durationFromHours = Regex("""(\d+(?:\.\d+)?)\s*(?:hrs?|hours?)\b""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
-        val durationFromMins = Regex("""(\d+)\s*(?:mins?|minutes?)\b""", RegexOption.IGNORE_CASE).find(text)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.div(60.0)
-        val duration = ((durationFromHours ?: durationFromMins ?: estimateDurationFromSlot(timeRange)) * 2.0).roundToInt() / 2.0
-
-        val discount = if (lower.contains("paid") && !lower.contains("free")) "PAID" else "FREE"
-
-        val nameLine = Regex("""(?:name|player|booked by|resident)\s*[:\-]\s*([^\n,]+)""", RegexOption.IGNORE_CASE)
-            .find(text)?.groupValues?.getOrNull(1)?.trim()
-            ?: text.lines().firstOrNull { line ->
-                val l = line.trim()
-                l.length in 3..40 &&
-                    !l.contains("padel", true) &&
-                    !l.contains("football", true) &&
-                    !dateRegex.containsMatchIn(l) &&
-                    !timeRangeRegex.containsMatchIn(l)
-            }?.trim() ?: ""
-
-        val remarks = if (text.length > 80) text.take(80).replace("\n", " ") else text.replace("\n", " ")
-
-        return ParsedBookingDraft(
-            sport = sport,
-            date = normalizeSlashDate(dateMatch),
-            time = timeRange,
-            name = nameLine,
-            unitDetails = unitMatch,
-            discount = discount,
-            referenceNo = refNo,
-            durationPlayed = duration.coerceIn(0.5, 4.0),
-            remarks = if (remarks.isNotBlank()) "Parsed note: $remarks" else "Quick-entry log",
-            attachmentPath = attachmentPath
-        )
     }
 
     suspend fun extractFromPhotoWithGemini(
@@ -163,11 +213,16 @@ class BookingParserService(private val context: Context) {
         }
 
         val file = File(imagePath)
-        if (!file.exists()) {
+        if (!LocalFolderArchiveManager.isWithinAppStorage(context, file) || !file.exists() || !file.isFile) {
             return@withContext Result.failure(IllegalStateException("Attached photo file could not be read."))
         }
 
-        val bitmap = BitmapFactory.decodeFile(file.absolutePath)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = LocalFolderArchiveManager.calculateInSampleSize(bounds.outWidth, bounds.outHeight, 1280)
+        }
+        val bitmap = BitmapFactory.decodeFile(file.absolutePath, opts)
             ?: return@withContext Result.failure(IllegalStateException("Could not decode attached image."))
 
         val scaledBitmap = scaleDownIfNeeded(bitmap, 1280)
@@ -175,18 +230,18 @@ class BookingParserService(private val context: Context) {
             val prompt = buildString {
                 appendLine("Extract Masaken Mesaimeer court booking details from this booking screenshot or log photo.")
                 appendLine("Rules:")
-                appendLine("- sport must be FOOTBALL or PADEL.")
-                appendLine("- date must use dd/MM/yyyy (default to 26/11/2026 if month/year omitted).")
-                appendLine("- unitDetails should match Masaken unit format like M-A04-16 if visible.")
-                appendLine("- discount defaults to FREE if resident complimentary booking or not billed.")
-                appendLine("- durationPlayed is in decimal hours (e.g. 1.0 or 1.5).")
+                appendLine("- Only extract values clearly visible in the image. NEVER guess or invent missing fields.")
+                appendLine("- sport must be FOOTBALL or PADEL if visible, otherwise empty string.")
+                appendLine("- date must use dd/MM/yyyy; leave empty string if not clearly visible.")
+                appendLine("- Leave unitDetails, time, name, discount, referenceNo, or remarks empty if not visible; set durationPlayed to 0 if not visible.")
                 if (optionalHint.isNotBlank()) {
                     appendLine("Additional desk note: $optionalHint")
                 }
             }
 
+            val activeVisionModel = currentVisionModel()
             val response = withTimeout(60_000L) {
-                visionModel.generateContent(
+                activeVisionModel.generateContent(
                     content {
                         image(scaledBitmap)
                         text(prompt)
@@ -195,21 +250,34 @@ class BookingParserService(private val context: Context) {
             }
             val jsonText = response.text ?: throw IllegalStateException("Gemini returned an empty response.")
             val json = JSONObject(jsonText)
+            val sport = json.optString("sport", "").trim().uppercase(Locale.ROOT).let {
+                if (it == "FOOTBALL" || it == "PADEL") it else ""
+            }
+            val rawDate = json.optString("date", "").trim()
+            val dateRes = OpsDateTime.parseFormDateToIso(rawDate)
+            val displayDate = if (dateRes.isIso) OpsDateTime.formatForDisplay(dateRes.value) else rawDate
+            val time = json.optString("time", "").trim()
+            val name = json.optString("name", "").trim()
+            val unitDetails = json.optString("unitDetails", "").trim()
+            val discount = json.optString("discount", "").trim()
+            val referenceNo = json.optString("referenceNo", "").trim()
+            val duration = json.optDouble("durationPlayed", 0.0).let {
+                if (it.isNaN() || it <= 0.0) 0.0 else it
+            }
+            val remarks = json.optString("remarks", "").trim()
+
             val draft = ParsedBookingDraft(
-                sport = json.optString("sport", "PADEL").uppercase(Locale.ROOT).let {
-                    if (it == "FOOTBALL") "FOOTBALL" else "PADEL"
-                },
-                date = json.optString("date", "26/11/2026").ifBlank { "26/11/2026" },
-                time = json.optString("time", "18:00 - 19:00").ifBlank { "18:00 - 19:00" },
-                name = json.optString("name", ""),
-                unitDetails = json.optString("unitDetails", ""),
-                discount = json.optString("discount", "FREE").ifBlank { "FREE" },
-                referenceNo = json.optString("referenceNo", ""),
-                durationPlayed = json.optDouble("durationPlayed", 1.0).let {
-                    if (it.isNaN() || it <= 0.0) 1.0 else it
-                },
-                remarks = json.optString("remarks", "Extracted via Gemini Vision"),
-                attachmentPath = imagePath
+                sport = sport,
+                date = displayDate,
+                time = time,
+                name = name,
+                unitDetails = unitDetails,
+                discount = discount,
+                referenceNo = referenceNo,
+                durationPlayed = duration,
+                remarks = remarks,
+                attachmentPath = imagePath,
+                needsReview = true
             )
             Result.success(draft)
         } catch (e: TimeoutCancellationException) {
@@ -232,30 +300,5 @@ class BookingParserService(private val context: Context) {
         if (w <= maxDim && h <= maxDim) return bitmap
         val ratio = maxDim.toFloat() / maxOf(w, h).toFloat()
         return Bitmap.createScaledBitmap(bitmap, (w * ratio).toInt().coerceAtLeast(1), (h * ratio).toInt().coerceAtLeast(1), true)
-    }
-
-    private fun normalizeSlashDate(raw: String): String {
-        val parts = raw.split("/")
-        if (parts.size != 3) return raw
-        val d = parts[0].padStart(2, '0')
-        val m = parts[1].padStart(2, '0')
-        val y = if (parts[2].length == 2) "20${parts[2]}" else parts[2]
-        return "$d/$m/$y"
-    }
-
-    private fun addOneHour(hhmm: String): String {
-        val parts = hhmm.split(":")
-        val h = parts.getOrNull(0)?.toIntOrNull() ?: return "19:00"
-        val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
-        return String.format("%02d:%02d", (h + 1) % 24, m)
-    }
-
-    private fun estimateDurationFromSlot(slot: String): Double {
-        val matches = Regex("""(\d{1,2}):(\d{2})""").findAll(slot).toList()
-        if (matches.size < 2) return 1.0
-        val startMin = matches[0].groupValues[1].toInt() * 60 + matches[0].groupValues[2].toInt()
-        val endMin = matches[1].groupValues[1].toInt() * 60 + matches[1].groupValues[2].toInt()
-        val diff = if (endMin > startMin) endMin - startMin else 60
-        return (diff / 60.0).coerceIn(0.5, 4.0)
     }
 }

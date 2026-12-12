@@ -3,14 +3,33 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     // -----------------------------------------------------------------------
-    // Core Helpers
+    // Core Helpers (Verified Gmail + Two-Owner Exclusive Provisioning)
     // -----------------------------------------------------------------------
-    function isSignedIn() {
-      return request.auth != null;
+    function isVerifiedEmailUser() {
+      return request.auth != null &&
+        ('email_verified' in request.auth.token) &&
+        request.auth.token.email_verified == true &&
+        ('email' in request.auth.token) &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() >= 3;
     }
 
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+    function isVerifiedStaffAuth() {
+      return isVerifiedEmailUser();
+    }
+
+    function authEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    // ONLY these two Gmail owners can invite, modify, suspend, or remove workspace users
+    function isOwnerEmail() {
+      return isVerifiedEmailUser() &&
+        authEmailLower() in ['mukuriac1@gmail.com', 'charlesmacharia9999@gmail.com'];
+    }
+
+    function isProtectedOwnerEmail(emailId) {
+      return emailId in ['mukuriac1@gmail.com', 'charlesmacharia9999@gmail.com'];
     }
 
     function incoming() {
@@ -32,6 +51,10 @@ service cloud.firestore {
       return ts is timestamp && ts <= request.time;
     }
 
+    function isStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
     function isStringWithin(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
@@ -40,20 +63,115 @@ service cloud.firestore {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
 
+    function hasValidAuditFields(data) {
+      return data.createdAtMillis is int && data.createdAtMillis >= 0 &&
+        data.updatedAtMillis is int && data.updatedAtMillis >= 0 &&
+        isStr(data.updatedBy, 160) &&
+        data.isDeleted is bool &&
+        (!('deletedAtMillis' in data) || (data.deletedAtMillis is int && data.deletedAtMillis >= 0)) &&
+        isStr(data.deletedBy, 160) &&
+        isTimestampValid(data.createdAt) &&
+        isTimestampValid(data.updatedAt);
+    }
+
+    // Staff can update information, but ONLY owners can soft-delete or restore operational records
+    function preservesCreatedAtOrBackfills() {
+      return !('createdAt' in resource.data) ||
+        !(resource.data.createdAt is timestamp) ||
+        request.resource.data.createdAt == resource.data.createdAt;
+    }
+
+    function canUpdateOpsAudit(workspaceId, d, e) {
+      return canWriteOps(workspaceId) &&
+        (!('createdAtMillis' in e) || !(e.createdAtMillis is int) || d.createdAtMillis == e.createdAtMillis) &&
+        (!('createdAt' in e) || !(e.createdAt is timestamp) || d.createdAt == e.createdAt) &&
+        (isOwnerEmail() || (d.isDeleted == (('isDeleted' in e && e.isDeleted is bool) ? e.isDeleted : false)));
+    }
+
+    // -----------------------------------------------------------------------
+    // Workspace RBAC Helpers
+    // -----------------------------------------------------------------------
+    function workspaceExists(workspaceId) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId));
+    }
+
+    function memberDocExists(workspaceId, uid) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(uid));
+    }
+
+    function memberDoc(workspaceId, uid) {
+      return get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(uid)).data;
+    }
+
+    function allowedStaffExists(workspaceId, emailLower) {
+      return exists(/databases/$(database)/documents/workspaces/$(workspaceId)/allowedStaff/$(emailLower));
+    }
+
+    function allowedStaffDoc(workspaceId, emailLower) {
+      return get(/databases/$(database)/documents/workspaces/$(workspaceId)/allowedStaff/$(emailLower)).data;
+    }
+
+    function nonOwnerStaffRole(workspaceId) {
+      return isVerifiedEmailUser() &&
+        allowedStaffExists(workspaceId, request.auth.token.email.lower()) &&
+        (!memberDocExists(workspaceId, request.auth.uid) || memberDoc(workspaceId, request.auth.uid).role != 'revoked')
+        ? allowedStaffDoc(workspaceId, request.auth.token.email.lower()).role
+        : '';
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isOwnerEmail() || (nonOwnerStaffRole(workspaceId) in ['admin', 'operator', 'viewer']);
+    }
+
+    function canWriteOps(workspaceId) {
+      return isOwnerEmail() || (nonOwnerStaffRole(workspaceId) in ['admin', 'operator']);
+    }
+
     // -----------------------------------------------------------------------
     // Entity Validators
     // -----------------------------------------------------------------------
-    function isValidUserProfile(data, userId) {
+    function isValidWorkspace(data, workspaceId) {
+      return data.keys().hasAll([
+        'workspaceId', 'name', 'ownerUid', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'workspaceId', 'name', 'ownerUid', 'createdAt', 'updatedAt'
+      ]) &&
+      data.workspaceId == workspaceId &&
+      isStringWithin(data.name, 1, 160) &&
+      isStringWithin(data.ownerUid, 1, 128) &&
+      isTimestampValid(data.createdAt) &&
+      isTimestampValid(data.updatedAt);
+    }
+
+    function isValidAllowedStaff(data, emailId) {
+      return data.keys().hasAll([
+        'email', 'role', 'addedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'email', 'role', 'note', 'addedBy', 'createdAt', 'updatedAt'
+      ]) &&
+      data.email == emailId &&
+      isStringWithin(data.email, 3, 254) &&
+      data.role in ['admin', 'operator', 'viewer', 'revoked'] &&
+      isOptionalString(data, 'note', 120) &&
+      isStringWithin(data.addedBy, 1, 160) &&
+      isTimestampValid(data.createdAt) &&
+      isTimestampValid(data.updatedAt);
+    }
+
+    function isValidMemberProfile(data, memberUid) {
       return data.keys().hasAll([
         'uid', 'email', 'displayName', 'role', 'lastSignInAt', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'uid', 'email', 'displayName', 'role', 'lastSignInAt', 'createdAt', 'updatedAt'
+        'uid', 'email', 'displayName', 'authProvider', 'role', 'lastSignInAt', 'createdAt', 'updatedAt'
       ]) &&
-      data.uid == userId &&
-      isStringWithin(data.email, 0, 254) &&
+      data.uid == memberUid &&
+      isStringWithin(data.email, 3, 254) &&
       isStringWithin(data.displayName, 0, 120) &&
-      data.role == 'operator' &&
+      isOptionalString(data, 'authProvider', 32) &&
+      data.role in ['admin', 'operator', 'viewer', 'revoked'] &&
       isTimestampValid(data.lastSignInAt) &&
       isTimestampValid(data.createdAt) &&
       isTimestampValid(data.updatedAt);
@@ -63,129 +181,234 @@ service cloud.firestore {
       return data.keys().hasAll([
         'si', 'dateOut', 'timeOut', 'flatUnitLocation', 'keyCardType',
         'purpose', 'issuedTo', 'qidOrNote', 'dateIn', 'timeIn',
-        'returnedBy', 'remarks', 'status', 'updatedAtMillis', 'createdAt', 'updatedAt'
+        'returnedBy', 'remarks', 'status',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedBy',
+        'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
         'si', 'dateOut', 'timeOut', 'flatUnitLocation', 'keyCardType',
         'purpose', 'issuedTo', 'issuedBy', 'qidOrNote', 'dateIn', 'timeIn',
-        'returnedBy', 'remarks', 'status', 'updatedAtMillis', 'createdAt', 'updatedAt'
+        'returnedBy', 'remarks', 'status', 'workOrderNumber',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedAtMillis', 'deletedBy',
+        'createdAt', 'updatedAt'
       ]) &&
       data.si is int && data.si >= 1 && string(data.si) == keyId &&
-      isStringWithin(data.dateOut, 0, 40) &&
-      isStringWithin(data.timeOut, 0, 40) &&
-      isStringWithin(data.flatUnitLocation, 0, 120) &&
-      isStringWithin(data.keyCardType, 0, 120) &&
-      isStringWithin(data.purpose, 0, 500) &&
-      isStringWithin(data.issuedTo, 0, 160) &&
+      isStr(data.dateOut, 40) &&
+      isStr(data.timeOut, 40) &&
+      isStr(data.flatUnitLocation, 120) &&
+      isStr(data.keyCardType, 120) &&
+      isStr(data.purpose, 500) &&
+      isStr(data.issuedTo, 160) &&
       isOptionalString(data, 'issuedBy', 160) &&
-      isStringWithin(data.qidOrNote, 0, 200) &&
-      isStringWithin(data.dateIn, 0, 40) &&
-      isStringWithin(data.timeIn, 0, 40) &&
-      isStringWithin(data.returnedBy, 0, 160) &&
-      isStringWithin(data.remarks, 0, 500) &&
-      data.status in ['Key returned', 'Key issued', 'Key issued to tenant', 'Move-In Keys Given to Client', 'Key not yet returned'] &&
-      data.updatedAtMillis is int && data.updatedAtMillis >= 0 &&
-      isTimestampValid(data.createdAt) &&
-      isTimestampValid(data.updatedAt);
+      isStr(data.qidOrNote, 200) &&
+      isStr(data.dateIn, 40) &&
+      isStr(data.timeIn, 40) &&
+      isStr(data.returnedBy, 160) &&
+      isStr(data.remarks, 500) &&
+      isStr(data.status, 80) &&
+      isOptionalString(data, 'workOrderNumber', 80) &&
+      data.status != 'Needs review' &&
+      hasValidAuditFields(data);
     }
 
     function isValidVisitorDay(data, dateIsoId) {
       return data.keys().hasAll([
         'dateIso', 'displayDate', 'monthKey', 'visitorCount', 'viewingCount',
-        'flatDetails', 'notes', 'createdAt', 'updatedAt'
+        'flatDetails', 'notes',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedBy',
+        'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
         'dateIso', 'displayDate', 'monthKey', 'visitorCount', 'viewingCount',
-        'flatDetails', 'notes', 'createdAt', 'updatedAt'
+        'flatDetails', 'notes',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedAtMillis', 'deletedBy',
+        'createdAt', 'updatedAt'
       ]) &&
       data.dateIso == dateIsoId &&
       isStringWithin(data.dateIso, 1, 20) &&
-      isStringWithin(data.displayDate, 0, 40) &&
-      isStringWithin(data.monthKey, 0, 20) &&
+      isStr(data.displayDate, 40) &&
+      isStr(data.monthKey, 20) &&
       data.visitorCount is int && data.visitorCount >= 0 &&
       data.viewingCount is int && data.viewingCount >= 0 &&
-      isStringWithin(data.flatDetails, 0, 500) &&
-      isStringWithin(data.notes, 0, 500) &&
-      isTimestampValid(data.createdAt) &&
-      isTimestampValid(data.updatedAt);
+      isStr(data.flatDetails, 500) &&
+      isStr(data.notes, 500) &&
+      hasValidAuditFields(data);
+    }
+
+    function isValidKahramaaReading(data, readingId) {
+      return data.keys().hasAll([
+        'id', 'unitCode', 'page2UnitLabel', 'clusterArea', 'buildingNo', 'apartmentNo',
+        'movementType', 'readingDateIso', 'readingDateOrdinal', 'parentMeterNumber',
+        'electricMeterNumber', 'electricReadingKwh', 'waterMeterNumber', 'waterReadingM3',
+        'electricPhotoCloudPath', 'waterPhotoCloudPath', 'pdfCloudPath', 'representativeName', 'notes',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedBy',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'unitCode', 'page2UnitLabel', 'clusterArea', 'buildingNo', 'apartmentNo',
+        'movementType', 'readingDateIso', 'readingDateOrdinal', 'parentMeterNumber',
+        'electricMeterNumber', 'electricReadingKwh', 'waterMeterNumber', 'waterReadingM3',
+        'electricPhotoPath', 'waterPhotoPath', 'electricPhotoCloudPath', 'waterPhotoCloudPath',
+        'pdfLocalPath', 'pdfCloudPath', 'representativeName', 'notes',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedAtMillis', 'deletedBy',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.id == readingId &&
+      isStringWithin(data.id, 1, 100) &&
+      isStringWithin(data.unitCode, 1, 80) &&
+      isStr(data.page2UnitLabel, 80) &&
+      isStr(data.clusterArea, 40) &&
+      isStr(data.buildingNo, 60) &&
+      isStr(data.apartmentNo, 40) &&
+      data.movementType in ['MOVE_OUT', 'MOVE_IN'] &&
+      isStr(data.readingDateIso, 40) &&
+      isStr(data.readingDateOrdinal, 60) &&
+      isStr(data.parentMeterNumber, 80) &&
+      isStr(data.electricMeterNumber, 80) &&
+      isStr(data.electricReadingKwh, 80) &&
+      isStr(data.waterMeterNumber, 80) &&
+      isStr(data.waterReadingM3, 80) &&
+      isOptionalString(data, 'electricPhotoPath', 500) &&
+      isOptionalString(data, 'waterPhotoPath', 500) &&
+      isStr(data.electricPhotoCloudPath, 500) &&
+      isStr(data.waterPhotoCloudPath, 500) &&
+      isOptionalString(data, 'pdfLocalPath', 500) &&
+      isStr(data.pdfCloudPath, 500) &&
+      isStr(data.representativeName, 160) &&
+      isStr(data.notes, 500) &&
+      hasValidAuditFields(data);
     }
 
     function isValidMaintenanceRequest(data, reqId) {
       return data.keys().hasAll([
         'sn', 'date', 'names', 'phoneNumber', 'workOrderNumber',
-        'qidNumber', 'flatDetails', 'requestDetails', 'createdAt', 'updatedAt'
+        'qidNumber', 'flatDetails', 'requestDetails',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedBy',
+        'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
         'sn', 'date', 'names', 'phoneNumber', 'workOrderNumber',
-        'qidNumber', 'flatDetails', 'requestDetails', 'createdAt', 'updatedAt'
+        'qidNumber', 'flatDetails', 'requestDetails',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedAtMillis', 'deletedBy',
+        'createdAt', 'updatedAt'
       ]) &&
       data.sn is int && data.sn >= 1 && string(data.sn) == reqId &&
-      isStringWithin(data.date, 0, 40) &&
-      isStringWithin(data.names, 0, 160) &&
-      isStringWithin(data.phoneNumber, 0, 60) &&
-      isStringWithin(data.workOrderNumber, 0, 80) &&
-      isStringWithin(data.qidNumber, 0, 60) &&
-      isStringWithin(data.flatDetails, 0, 120) &&
-      isStringWithin(data.requestDetails, 0, 1000) &&
-      isTimestampValid(data.createdAt) &&
-      isTimestampValid(data.updatedAt);
+      isStr(data.date, 40) &&
+      isStr(data.names, 160) &&
+      isStr(data.phoneNumber, 60) &&
+      isStr(data.workOrderNumber, 80) &&
+      isStr(data.qidNumber, 60) &&
+      isStr(data.flatDetails, 120) &&
+      isStr(data.requestDetails, 1000) &&
+      hasValidAuditFields(data);
+    }
+
+    function isValidWorkOrder(data, woId) {
+      return data.keys().hasAll([
+        'sn', 'workOrderNumber', 'requestDate', 'category', 'flatUnitLocation',
+        'tenantName', 'phoneNumber', 'qidNumber', 'description', 'requestedVia',
+        'pmRepName', 'pmSigned', 'pmSignedDate', 'tenantSigned', 'tenantSignedDate',
+        'handedToName', 'handedOver', 'handedOverDate', 'remarks',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedBy',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'sn', 'workOrderNumber', 'requestDate', 'category', 'flatUnitLocation',
+        'tenantName', 'phoneNumber', 'qidNumber', 'description', 'requestedVia',
+        'pmRepName', 'pmSigned', 'pmSignedDate', 'tenantSigned', 'tenantSignedDate',
+        'handedToName', 'handedOver', 'handedOverDate', 'remarks',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedAtMillis', 'deletedBy',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.sn is int && data.sn >= 1 && string(data.sn) == woId &&
+      isStr(data.workOrderNumber, 80) &&
+      isStr(data.requestDate, 40) &&
+      isStr(data.category, 80) &&
+      isStr(data.flatUnitLocation, 120) &&
+      isStr(data.tenantName, 160) &&
+      isStr(data.phoneNumber, 60) &&
+      isStr(data.qidNumber, 60) &&
+      isStr(data.description, 1000) &&
+      isStr(data.requestedVia, 80) &&
+      isStr(data.pmRepName, 80) &&
+      data.pmSigned is bool &&
+      isStr(data.pmSignedDate, 40) &&
+      data.tenantSigned is bool &&
+      isStr(data.tenantSignedDate, 40) &&
+      isStr(data.handedToName, 80) &&
+      data.handedOver is bool &&
+      isStr(data.handedOverDate, 40) &&
+      isStr(data.remarks, 500) &&
+      hasValidAuditFields(data);
     }
 
     function isValidSportsBooking(data, bookingId) {
       return data.keys().hasAll([
         'sn', 'sport', 'date', 'time', 'name', 'unitDetails',
-        'discount', 'referenceNo', 'durationPlayed', 'remarks', 'createdAt', 'updatedAt'
+        'discount', 'referenceNo', 'durationPlayed', 'remarks', 'attachmentCloudPath',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedBy',
+        'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
         'sn', 'sport', 'date', 'time', 'name', 'unitDetails',
-        'discount', 'referenceNo', 'durationPlayed', 'remarks', 'attachmentPath', 'createdAt', 'updatedAt'
+        'discount', 'referenceNo', 'durationPlayed', 'remarks',
+        'attachmentPath', 'attachmentCloudPath',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedAtMillis', 'deletedBy',
+        'createdAt', 'updatedAt'
       ]) &&
       data.sn is int && data.sn >= 1 && string(data.sn) == bookingId &&
       data.sport in ['FOOTBALL', 'PADEL'] &&
-      isStringWithin(data.date, 0, 40) &&
-      isStringWithin(data.time, 0, 40) &&
-      isStringWithin(data.name, 0, 160) &&
-      isStringWithin(data.unitDetails, 0, 120) &&
-      isStringWithin(data.discount, 0, 60) &&
-      isStringWithin(data.referenceNo, 0, 80) &&
+      isStr(data.date, 40) &&
+      isStr(data.time, 40) &&
+      isStr(data.name, 160) &&
+      isStr(data.unitDetails, 120) &&
+      isStr(data.discount, 60) &&
+      isStr(data.referenceNo, 80) &&
       data.durationPlayed is number && data.durationPlayed >= 0 && data.durationPlayed <= 24 &&
-      isStringWithin(data.remarks, 0, 500) &&
+      isStr(data.remarks, 500) &&
       isOptionalString(data, 'attachmentPath', 500) &&
-      isTimestampValid(data.createdAt) &&
-      isTimestampValid(data.updatedAt);
+      isStr(data.attachmentCloudPath, 500) &&
+      hasValidAuditFields(data);
     }
 
     function isValidOpsReminder(data, reminderId) {
       return data.keys().hasAll([
         'id', 'type', 'title', 'message', 'scheduledAtMillis',
-        'done', 'checklistMask', 'createdAt', 'updatedAt'
+        'done', 'checklistMask',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedBy',
+        'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
         'id', 'type', 'title', 'message', 'relatedKeySi', 'scheduledAtMillis',
-        'snoozedUntilMillis', 'done', 'checklistMask', 'createdAt', 'updatedAt'
+        'snoozedUntilMillis', 'done', 'checklistMask',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedAtMillis', 'deletedBy',
+        'createdAt', 'updatedAt'
       ]) &&
       data.id == reminderId &&
       isStringWithin(data.id, 1, 100) &&
       data.type in ['DAILY_0740', 'DAILY_1530', 'SAT_AUDIT_0900', 'WEEKLY_REPORT_FRI', 'MONTHLY_REPORT_EOM', 'KEY_NEXT_DAY'] &&
       isStringWithin(data.title, 1, 200) &&
       isStringWithin(data.message, 0, 500) &&
-      (!( 'relatedKeySi' in data ) || (data.relatedKeySi is int && data.relatedKeySi >= 1)) &&
+      (!('relatedKeySi' in data) || (data.relatedKeySi is int && data.relatedKeySi >= 1)) &&
       data.scheduledAtMillis is int && data.scheduledAtMillis >= 0 &&
-      (!( 'snoozedUntilMillis' in data ) || (data.snoozedUntilMillis is int && data.snoozedUntilMillis >= 0)) &&
+      (!('snoozedUntilMillis' in data) || (data.snoozedUntilMillis is int && data.snoozedUntilMillis >= 0)) &&
       data.done is bool &&
       data.checklistMask is int && data.checklistMask >= 0 &&
-      isTimestampValid(data.createdAt) &&
-      isTimestampValid(data.updatedAt);
+      hasValidAuditFields(data);
     }
 
     function isValidInspectionReport(data, reportId) {
       return data.keys().hasAll([
         'id', 'buildingName', 'inspectionDate', 'inspectorName', 'itemCount',
-        'summaryNote', 'localFilePath', 'driveFileId', 'createdAtMillis', 'createdAt', 'updatedAt'
+        'summaryNote', 'localFilePath', 'driveFileId', 'attachmentCloudPath',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedBy',
+        'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
         'id', 'buildingName', 'inspectionDate', 'inspectorName', 'itemCount',
-        'summaryNote', 'localFilePath', 'driveFileId', 'createdAtMillis', 'createdAt', 'updatedAt'
+        'summaryNote', 'localFilePath', 'driveFileId', 'attachmentCloudPath',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedAtMillis', 'deletedBy',
+        'createdAt', 'updatedAt'
       ]) &&
       data.id == reportId &&
       isStringWithin(data.id, 1, 100) &&
@@ -196,25 +419,26 @@ service cloud.firestore {
       isStringWithin(data.summaryNote, 0, 1000) &&
       isStringWithin(data.localFilePath, 0, 500) &&
       isStringWithin(data.driveFileId, 0, 200) &&
-      data.createdAtMillis is int && data.createdAtMillis >= 0 &&
-      isTimestampValid(data.createdAt) &&
-      isTimestampValid(data.updatedAt);
+      isStringWithin(data.attachmentCloudPath, 0, 500) &&
+      hasValidAuditFields(data);
     }
 
     function isValidReportDispatch(data, dispatchId) {
       return data.keys().hasAll([
         'id', 'reportType', 'subject', 'periodLabel', 'recipientsTo', 'recipientsCc',
-        'attachmentNames', 'localPaths', 'driveStatus', 'dispatchChannel', 'sentAtMillis',
+        'attachmentNames', 'localPaths', 'driveStatus', 'attachmentCloudPath', 'dispatchChannel', 'sentAtMillis',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedBy',
         'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
         'id', 'reportType', 'subject', 'periodLabel', 'recipientsTo', 'recipientsCc',
-        'attachmentNames', 'localPaths', 'driveStatus', 'dispatchChannel', 'sentAtMillis',
+        'attachmentNames', 'localPaths', 'driveStatus', 'attachmentCloudPath', 'dispatchChannel', 'sentAtMillis',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedAtMillis', 'deletedBy',
         'createdAt', 'updatedAt'
       ]) &&
       data.id == dispatchId &&
       isStringWithin(data.id, 1, 100) &&
-      data.reportType in ['INSPECTION', 'WEEKLY', 'MONTHLY'] &&
+      data.reportType in ['INSPECTION', 'WEEKLY', 'MONTHLY', 'DAILY_DIGEST', 'KAHRAMAA'] &&
       isStringWithin(data.subject, 1, 300) &&
       isStringWithin(data.periodLabel, 0, 120) &&
       isStringWithin(data.recipientsTo, 0, 500) &&
@@ -222,129 +446,417 @@ service cloud.firestore {
       isStringWithin(data.attachmentNames, 0, 500) &&
       isStringWithin(data.localPaths, 0, 1000) &&
       isStringWithin(data.driveStatus, 0, 200) &&
-      data.dispatchChannel in ['GMAIL_API', 'EMAIL_INTENT', 'LOCAL_ARCHIVE'] &&
+      isStringWithin(data.attachmentCloudPath, 0, 500) &&
+      data.dispatchChannel in ['GMAIL_API', 'EMAIL_INTENT', 'MAIL_APP_INTENT', 'LOCAL_ARCHIVE', 'DRIVE_ARCHIVE_ONLY'] &&
       data.sentAtMillis is int && data.sentAtMillis >= 0 &&
+      hasValidAuditFields(data);
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll([
+        'id', 'entityType', 'entityKey', 'action', 'actorUid',
+        'actorLabel', 'timestampMillis', 'oldValueJson', 'newValueJson', 'summary', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'entityType', 'entityKey', 'action', 'actorUid',
+        'actorLabel', 'timestampMillis', 'oldValueJson', 'newValueJson', 'summary', 'createdAt'
+      ]) &&
+      data.id == logId &&
+      isStringWithin(data.id, 1, 100) &&
+      isStringWithin(data.entityType, 1, 60) &&
+      isStringWithin(data.entityKey, 0, 120) &&
+      isStringWithin(data.action, 1, 40) &&
+      data.actorUid == request.auth.uid &&
+      isStringWithin(data.actorLabel, 0, 160) &&
+      data.timestampMillis is int && data.timestampMillis >= 0 &&
+      isStringWithin(data.oldValueJson, 0, 4000) &&
+      isStringWithin(data.newValueJson, 0, 4000) &&
+      isStringWithin(data.summary, 0, 500) &&
+      isTimestampValid(data.createdAt);
+    }
+
+    function isValidDriveSync(data) {
+      return data.keys().hasAll([
+        'folderId', 'folderName', 'masterFileId', 'masterFileName', 'webViewLink',
+        'headRevisionId', 'driveModifiedTime', 'uploaderEmail', 'rowFingerprint',
+        'autoMirrorEnabled', 'lastUpdatedByEmail', 'lastUpdatedAtMillis',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'folderId', 'folderName', 'masterFileId', 'masterFileName', 'webViewLink',
+        'headRevisionId', 'driveModifiedTime', 'uploaderEmail', 'rowFingerprint',
+        'autoMirrorEnabled', 'lastUpdatedByEmail', 'lastUpdatedAtMillis',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isStringWithin(data.folderId, 0, 200) &&
+      isStringWithin(data.folderName, 1, 160) &&
+      isStringWithin(data.masterFileId, 1, 200) &&
+      isStringWithin(data.masterFileName, 1, 250) &&
+      isStringWithin(data.webViewLink, 0, 500) &&
+      isStringWithin(data.headRevisionId, 0, 120) &&
+      isStringWithin(data.driveModifiedTime, 0, 60) &&
+      isStringWithin(data.uploaderEmail, 3, 254) &&
+      isStringWithin(data.rowFingerprint, 0, 128) &&
+      data.autoMirrorEnabled is bool &&
+      isStringWithin(data.lastUpdatedByEmail, 1, 254) &&
+      data.lastUpdatedAtMillis is int && data.lastUpdatedAtMillis >= 0 &&
       isTimestampValid(data.createdAt) &&
       isTimestampValid(data.updatedAt);
     }
 
+    function isValidDigestConfig(data) {
+      return data.keys().hasAll([
+        'enabled', 'hourQatar', 'minuteQatar', 'recipientEmail',
+        'includeXlsxAttachment', 'lastSentDateIso', 'lastSentAtMillis',
+        'lastSummary', 'updatedByEmail', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'enabled', 'hourQatar', 'minuteQatar', 'recipientEmail',
+        'includeXlsxAttachment', 'lastSentDateIso', 'lastSentAtMillis',
+        'lastSummary', 'updatedByEmail', 'createdAt', 'updatedAt'
+      ]) &&
+      data.enabled is bool &&
+      data.hourQatar is int && data.hourQatar >= 0 && data.hourQatar <= 23 &&
+      data.minuteQatar is int && data.minuteQatar >= 0 && data.minuteQatar <= 59 &&
+      isStringWithin(data.recipientEmail, 3, 254) &&
+      data.includeXlsxAttachment is bool &&
+      isStringWithin(data.lastSentDateIso, 0, 20) &&
+      data.lastSentAtMillis is int && data.lastSentAtMillis >= 0 &&
+      isStringWithin(data.lastSummary, 0, 500) &&
+      isStringWithin(data.updatedByEmail, 1, 254) &&
+      isTimestampValid(data.createdAt) &&
+      isTimestampValid(data.updatedAt);
+    }
+
+    function isValidSpareKey(data, unitId) {
+      return data.keys().hasAll([
+        'unitCode', 'officeKeyCount', 'lastMovementType', 'lastKeyDelta', 'notes',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedBy',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'unitCode', 'officeKeyCount', 'lastMovementType', 'lastKeyDelta', 'lastRelatedKeySi', 'notes',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedAtMillis', 'deletedBy',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.unitCode == unitId &&
+      isStringWithin(data.unitCode, 1, 80) &&
+      data.officeKeyCount is int && data.officeKeyCount >= 0 &&
+      isStr(data.lastMovementType, 40) &&
+      data.lastKeyDelta is int &&
+      (!('lastRelatedKeySi' in data) || (data.lastRelatedKeySi is int && data.lastRelatedKeySi >= 1)) &&
+      isStr(data.notes, 500) &&
+      hasValidAuditFields(data);
+    }
+
+    function isValidKahramaaAccount(data, unitId) {
+      return data.keys().hasAll([
+        'unitCode', 'kahramaaNumber', 'electricityMeterNumber', 'waterMeterNumber',
+        'accountHolderName', 'status', 'notes',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedBy',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'unitCode', 'kahramaaNumber', 'electricityMeterNumber', 'waterMeterNumber',
+        'accountHolderName', 'status', 'notes',
+        'createdAtMillis', 'updatedAtMillis', 'updatedBy', 'isDeleted', 'deletedAtMillis', 'deletedBy',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.unitCode == unitId &&
+      isStringWithin(data.unitCode, 1, 80) &&
+      isStr(data.kahramaaNumber, 80) &&
+      isStr(data.electricityMeterNumber, 80) &&
+      isStr(data.waterMeterNumber, 80) &&
+      isStr(data.accountHolderName, 160) &&
+      isStr(data.status, 60) &&
+      isStr(data.notes, 500) &&
+      hasValidAuditFields(data);
+    }
+
     // -----------------------------------------------------------------------
-    // Collections & Security Rules
+    // Shared Operational Workspace (/workspaces/{workspaceId}/...)
     // -----------------------------------------------------------------------
-    match /users/{userId} {
-      allow get: if isOwner(userId);
+    match /workspaces/{workspaceId} {
+      allow get: if isVerifiedStaffAuth() && isValidId(workspaceId);
       allow list: if false;
-      allow create: if isOwner(userId) &&
-        isValidId(userId) &&
-        isValidUserProfile(incoming(), userId);
-      allow update: if isOwner(userId) &&
-        isValidId(userId) &&
-        isValidUserProfile(incoming(), userId) &&
-        incoming().uid == existing().uid &&
-        incoming().role == existing().role &&
-        incoming().createdAt == existing().createdAt &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'email', 'displayName', 'lastSignInAt', 'updatedAt'
-        ]);
+      allow create: if isOwnerEmail() &&
+        isValidId(workspaceId) &&
+        !workspaceExists(workspaceId) &&
+        incoming().ownerUid == request.auth.uid &&
+        isValidWorkspace(incoming(), workspaceId);
+      allow update: if isOwnerEmail() &&
+        isValidWorkspace(incoming(), workspaceId) &&
+        incoming().workspaceId == existing().workspaceId &&
+        incoming().ownerUid == existing().ownerUid &&
+        preservesCreatedAtOrBackfills();
       allow delete: if false;
 
+      // Strictly ONLY the 2 owners (mukuriac1@gmail.com, charlesmacharia9999@gmail.com) can manage allowedStaff
+      match /allowedStaff/{emailId} {
+        allow get: if isOwnerEmail() || (isVerifiedEmailUser() && emailId == authEmailLower());
+        allow list: if isOwnerEmail();
+        allow create: if isOwnerEmail() &&
+          isValidId(emailId) &&
+          isValidAllowedStaff(incoming(), emailId) &&
+          (!isProtectedOwnerEmail(emailId) || incoming().role == 'admin');
+        allow update: if isOwnerEmail() &&
+          isValidId(emailId) &&
+          isValidAllowedStaff(incoming(), emailId) &&
+          incoming().email == existing().email &&
+          preservesCreatedAtOrBackfills() &&
+          (!isProtectedOwnerEmail(emailId) || incoming().role == 'admin');
+        allow delete: if isOwnerEmail() &&
+          isValidId(emailId) &&
+          !isProtectedOwnerEmail(emailId);
+      }
+
+      match /members/{memberUid} {
+        allow get: if isOwnerEmail() || (isVerifiedStaffAuth() && memberUid == request.auth.uid);
+        allow list: if isOwnerEmail();
+        allow create: if isValidId(memberUid) &&
+          isValidMemberProfile(incoming(), memberUid) && (
+            (isOwnerEmail() && (memberUid != request.auth.uid || incoming().role == 'admin')) ||
+            (
+              isVerifiedEmailUser() &&
+              memberUid == request.auth.uid &&
+              incoming().email == authEmailLower() &&
+              allowedStaffExists(workspaceId, authEmailLower()) &&
+              allowedStaffDoc(workspaceId, authEmailLower()).role in ['admin', 'operator', 'viewer'] &&
+              incoming().role == allowedStaffDoc(workspaceId, authEmailLower()).role
+            )
+          );
+        allow update: if isValidId(memberUid) &&
+          isValidMemberProfile(incoming(), memberUid) &&
+          incoming().uid == existing().uid &&
+          preservesCreatedAtOrBackfills() && (
+            (
+              isWorkspaceMember(workspaceId) &&
+              memberUid == request.auth.uid &&
+              incoming().role == existing().role &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'email', 'displayName', 'authProvider', 'lastSignInAt', 'updatedAt'
+              ])
+            ) ||
+            (
+              isOwnerEmail() &&
+              (!('email' in existing()) || !isProtectedOwnerEmail(existing().email.lower()) || incoming().role == 'admin')
+            )
+          );
+        allow delete: if isOwnerEmail() &&
+          isValidId(memberUid) &&
+          !isProtectedOwnerEmail(existing().email.lower());
+      }
+
       match /keys/{keyId} {
-        allow get: if isOwner(userId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) &&
+        allow get, list: if isWorkspaceMember(workspaceId);
+        allow create: if canWriteOps(workspaceId) &&
           isValidId(keyId) &&
-          isValidKeyRegister(incoming(), keyId);
-        allow update: if isOwner(userId) &&
-          isValidId(keyId) &&
-          isValidKeyRegister(incoming(), keyId) &&
-          incoming().si == existing().si &&
-          incoming().createdAt == existing().createdAt;
-        allow delete: if isOwner(userId);
+          isValidKeyRegister(request.resource.data, keyId);
+        allow update: if isValidId(keyId) &&
+          canUpdateOpsAudit(workspaceId, request.resource.data, resource.data) &&
+          (!('si' in resource.data) || request.resource.data.si == resource.data.si) &&
+          isValidKeyRegister(request.resource.data, keyId);
+        allow delete: if false;
       }
 
       match /visitorDays/{dateIso} {
-        allow get: if isOwner(userId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) &&
+        allow get, list: if isWorkspaceMember(workspaceId);
+        allow create: if canWriteOps(workspaceId) &&
           isValidId(dateIso) &&
-          isValidVisitorDay(incoming(), dateIso);
-        allow update: if isOwner(userId) &&
-          isValidId(dateIso) &&
-          isValidVisitorDay(incoming(), dateIso) &&
-          incoming().dateIso == existing().dateIso &&
-          incoming().createdAt == existing().createdAt;
-        allow delete: if isOwner(userId);
+          isValidVisitorDay(request.resource.data, dateIso);
+        allow update: if isValidId(dateIso) &&
+          canUpdateOpsAudit(workspaceId, request.resource.data, resource.data) &&
+          (!('dateIso' in resource.data) || request.resource.data.dateIso == resource.data.dateIso) &&
+          isValidVisitorDay(request.resource.data, dateIso);
+        allow delete: if false;
       }
 
       match /maintenanceRequests/{reqId} {
-        allow get: if isOwner(userId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) &&
+        allow get, list: if isWorkspaceMember(workspaceId);
+        allow create: if canWriteOps(workspaceId) &&
           isValidId(reqId) &&
-          isValidMaintenanceRequest(incoming(), reqId);
-        allow update: if isOwner(userId) &&
-          isValidId(reqId) &&
-          isValidMaintenanceRequest(incoming(), reqId) &&
-          incoming().sn == existing().sn &&
-          incoming().createdAt == existing().createdAt;
-        allow delete: if isOwner(userId);
+          isValidMaintenanceRequest(request.resource.data, reqId);
+        allow update: if isValidId(reqId) &&
+          canUpdateOpsAudit(workspaceId, request.resource.data, resource.data) &&
+          (!('sn' in resource.data) || request.resource.data.sn == resource.data.sn) &&
+          isValidMaintenanceRequest(request.resource.data, reqId);
+        allow delete: if false;
+      }
+
+      match /workOrders/{woId} {
+        allow get, list: if isWorkspaceMember(workspaceId);
+        allow create: if canWriteOps(workspaceId) &&
+          isValidId(woId) &&
+          isValidWorkOrder(request.resource.data, woId);
+        allow update: if isValidId(woId) &&
+          canUpdateOpsAudit(workspaceId, request.resource.data, resource.data) &&
+          (!('sn' in resource.data) || request.resource.data.sn == resource.data.sn) &&
+          isValidWorkOrder(request.resource.data, woId);
+        allow delete: if false;
       }
 
       match /sportsBookings/{bookingId} {
-        allow get: if isOwner(userId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) &&
+        allow get, list: if isWorkspaceMember(workspaceId);
+        allow create: if canWriteOps(workspaceId) &&
           isValidId(bookingId) &&
-          isValidSportsBooking(incoming(), bookingId);
-        allow update: if isOwner(userId) &&
-          isValidId(bookingId) &&
-          isValidSportsBooking(incoming(), bookingId) &&
-          incoming().sn == existing().sn &&
-          incoming().createdAt == existing().createdAt;
-        allow delete: if isOwner(userId);
+          isValidSportsBooking(request.resource.data, bookingId);
+        allow update: if isValidId(bookingId) &&
+          canUpdateOpsAudit(workspaceId, request.resource.data, resource.data) &&
+          (!('sn' in resource.data) || request.resource.data.sn == resource.data.sn) &&
+          isValidSportsBooking(request.resource.data, bookingId);
+        allow delete: if false;
       }
 
       match /reminders/{reminderId} {
-        allow get: if isOwner(userId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) &&
+        allow get, list: if isWorkspaceMember(workspaceId);
+        allow create: if canWriteOps(workspaceId) &&
           isValidId(reminderId) &&
-          isValidOpsReminder(incoming(), reminderId);
-        allow update: if isOwner(userId) &&
-          isValidId(reminderId) &&
-          isValidOpsReminder(incoming(), reminderId) &&
-          incoming().id == existing().id &&
-          incoming().type == existing().type &&
-          incoming().createdAt == existing().createdAt;
-        allow delete: if isOwner(userId);
+          isValidOpsReminder(request.resource.data, reminderId);
+        allow update: if isValidId(reminderId) &&
+          canUpdateOpsAudit(workspaceId, request.resource.data, resource.data) &&
+          (!('id' in resource.data) || request.resource.data.id == resource.data.id) &&
+          (!('type' in resource.data) || request.resource.data.type == resource.data.type) &&
+          isValidOpsReminder(request.resource.data, reminderId);
+        allow delete: if false;
       }
 
       match /inspectionReports/{reportId} {
-        allow get: if isOwner(userId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) &&
+        allow get, list: if isWorkspaceMember(workspaceId);
+        allow create: if canWriteOps(workspaceId) &&
           isValidId(reportId) &&
-          isValidInspectionReport(incoming(), reportId);
-        allow update: if isOwner(userId) &&
-          isValidId(reportId) &&
-          isValidInspectionReport(incoming(), reportId) &&
-          incoming().id == existing().id &&
-          incoming().createdAt == existing().createdAt;
-        allow delete: if isOwner(userId);
+          isValidInspectionReport(request.resource.data, reportId);
+        allow update: if isValidId(reportId) &&
+          canUpdateOpsAudit(workspaceId, request.resource.data, resource.data) &&
+          (!('id' in resource.data) || request.resource.data.id == resource.data.id) &&
+          isValidInspectionReport(request.resource.data, reportId);
+        allow delete: if false;
       }
 
       match /reportDispatches/{dispatchId} {
-        allow get: if isOwner(userId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) &&
+        allow get, list: if isWorkspaceMember(workspaceId);
+        allow create: if canWriteOps(workspaceId) &&
           isValidId(dispatchId) &&
-          isValidReportDispatch(incoming(), dispatchId);
-        allow update: if isOwner(userId) &&
-          isValidId(dispatchId) &&
-          isValidReportDispatch(incoming(), dispatchId) &&
-          incoming().id == existing().id &&
-          incoming().createdAt == existing().createdAt;
-        allow delete: if isOwner(userId);
+          isValidReportDispatch(request.resource.data, dispatchId);
+        allow update: if isValidId(dispatchId) &&
+          canUpdateOpsAudit(workspaceId, request.resource.data, resource.data) &&
+          (!('id' in resource.data) || request.resource.data.id == resource.data.id) &&
+          isValidReportDispatch(request.resource.data, dispatchId);
+        allow delete: if false;
+      }
+
+      match /auditLog/{logId} {
+        allow get, list: if isWorkspaceMember(workspaceId);
+        allow create: if canWriteOps(workspaceId) &&
+          isValidId(logId) &&
+          isValidAuditLog(incoming(), logId);
+        allow update, delete: if false;
+      }
+
+      // Single master Drive workbook link: ONLY primary owners can read or update; ONLY uploader owner can create, replace link, or unlink/delete
+      match /driveSync/{docId} {
+        allow get: if isOwnerEmail() && docId == 'master';
+        allow list: if false;
+        allow create: if isOwnerEmail() &&
+          docId == 'master' &&
+          isValidDriveSync(incoming()) &&
+          incoming().uploaderEmail == authEmailLower();
+        allow update: if isOwnerEmail() &&
+          docId == 'master' &&
+          isValidDriveSync(incoming()) &&
+          preservesCreatedAtOrBackfills() &&
+          incoming().uploaderEmail == existing().uploaderEmail &&
+          (
+            authEmailLower() == existing().uploaderEmail ||
+            (
+              incoming().folderId == existing().folderId &&
+              incoming().folderName == existing().folderName &&
+              incoming().masterFileId == existing().masterFileId &&
+              incoming().masterFileName == existing().masterFileName &&
+              incoming().webViewLink == existing().webViewLink &&
+              incoming().autoMirrorEnabled == existing().autoMirrorEnabled
+            )
+          );
+        allow delete: if docId == 'master' &&
+          isOwnerEmail() &&
+          authEmailLower() == existing().uploaderEmail;
+      }
+
+      // 7:00 PM Daily Change Digest config & deduplication state
+      match /digestConfig/{docId} {
+        allow get: if isWorkspaceMember(workspaceId) && docId == 'daily1900';
+        allow list: if false;
+        allow create: if isOwnerEmail() &&
+          docId == 'daily1900' &&
+          isValidDigestConfig(incoming());
+        allow update: if docId == 'daily1900' &&
+          isValidDigestConfig(incoming()) &&
+          preservesCreatedAtOrBackfills() &&
+          (
+            isOwnerEmail() ||
+            (
+              canWriteOps(workspaceId) &&
+              incoming().enabled == existing().enabled &&
+              incoming().hourQatar == existing().hourQatar &&
+              incoming().minuteQatar == existing().minuteQatar &&
+              incoming().recipientEmail == existing().recipientEmail &&
+              incoming().includeXlsxAttachment == existing().includeXlsxAttachment
+            )
+          );
+        allow delete: if false;
+      }
+
+      match /spareKeys/{unitId} {
+        allow get, list: if isWorkspaceMember(workspaceId);
+        allow create: if canWriteOps(workspaceId) &&
+          isValidId(unitId) &&
+          isValidSpareKey(request.resource.data, unitId);
+        allow update: if isValidId(unitId) &&
+          canUpdateOpsAudit(workspaceId, request.resource.data, resource.data) &&
+          (!('unitCode' in resource.data) || request.resource.data.unitCode == resource.data.unitCode) &&
+          isValidSpareKey(request.resource.data, unitId);
+        allow delete: if false;
+      }
+
+      match /kahramaaAccounts/{unitId} {
+        allow get, list: if isWorkspaceMember(workspaceId);
+        allow create: if canWriteOps(workspaceId) &&
+          isValidId(unitId) &&
+          isValidKahramaaAccount(request.resource.data, unitId);
+        allow update: if isValidId(unitId) &&
+          canUpdateOpsAudit(workspaceId, request.resource.data, resource.data) &&
+          (!('unitCode' in resource.data) || request.resource.data.unitCode == resource.data.unitCode) &&
+          isValidKahramaaAccount(request.resource.data, unitId);
+        allow delete: if false;
+      }
+
+      match /kahramaaReadings/{readingId} {
+        allow get, list: if isWorkspaceMember(workspaceId);
+        allow create: if canWriteOps(workspaceId) &&
+          isValidId(readingId) &&
+          isValidKahramaaReading(request.resource.data, readingId);
+        allow update: if isValidId(readingId) &&
+          canUpdateOpsAudit(workspaceId, request.resource.data, resource.data) &&
+          (!('id' in resource.data) || request.resource.data.id == resource.data.id) &&
+          isValidKahramaaReading(request.resource.data, readingId);
+        allow delete: if false;
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Legacy user-scoped data: read-only migration source, writes disabled
+    // -----------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isVerifiedEmailUser() && request.auth.uid == userId;
+      allow list, create, update, delete: if false;
+
+      match /{subcol}/{docId} {
+        allow get, list: if isVerifiedEmailUser() &&
+          request.auth.uid == userId &&
+          subcol in [
+            'keys', 'visitorDays', 'maintenanceRequests', 'sportsBookings',
+            'reminders', 'inspectionReports', 'reportDispatches'
+          ];
+        allow create, update, delete: if false;
       }
     }
 

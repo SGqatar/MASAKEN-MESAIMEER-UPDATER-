@@ -1,3 +1,13 @@
 <resources>
     <string name="app_name">Masaken Mesaimeer</string>
+    <string name="kahramaa_card_title">Kahramaa Move In / Out</string>
+    <string name="kahramaa_card_subtitle">Take electric &amp; water meter photos, extract readings with AI, generate 2-page PDF form &amp; send via Gmail</string>
+    <string name="kahramaa_new_reading">New Move In / Out</string>
+    <string name="kahramaa_history">History (%1$d)</string>
+    <string name="kahramaa_take_photo">Camera</string>
+    <string name="kahramaa_pick_photo">Gallery</string>
+    <string name="kahramaa_scan_ai">Read Meters with AI</string>
+    <string name="kahramaa_generate_send">Generate PDF &amp; Send via Gmail</string>
+    <string name="kahramaa_save_preview">Save &amp; Preview PDF</string>
+    <string name="kahramaa_camera_permission_denied">Camera permission is needed to take a meter photo. You can grant permission or pick from Gallery.</string>
 </resources>

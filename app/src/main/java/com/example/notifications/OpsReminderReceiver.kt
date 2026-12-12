@@ -4,13 +4,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationManagerCompat
+import com.example.data.OpsDateTime
 import com.example.data.db.MasakenDatabase
 import com.example.data.db.ReminderType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.util.Calendar
-import java.util.TimeZone
 
 class OpsReminderReceiver : BroadcastReceiver() {
 
@@ -29,56 +28,43 @@ class OpsReminderReceiver : BroadcastReceiver() {
                 when (action) {
                     Intent.ACTION_BOOT_COMPLETED -> {
                         scheduler.syncAll(dao.getAllOnce())
+                        scheduler.scheduleDailyDigest1900()
+                    }
+                    ACTION_DAILY_DIGEST_1900 -> {
+                        com.example.data.sync.DailyChangeDigestWorker.enqueueNow(context)
+                        scheduler.scheduleDailyDigest1900(OpsDateTime.nowMillis() + 60_000L)
                     }
                     ACTION_TRIGGER -> {
                         if (reminderId != null) {
                             val reminder = dao.getById(reminderId)
-                            if (reminder != null && !reminder.isDone) {
+                            if (reminder != null && !reminder.isDone && !reminder.isDeleted) {
                                 OpsNotificationHelper.showReminderNotification(context, reminder)
-                                val qatarTz = TimeZone.getTimeZone("Asia/Qatar")
+                                val nextBaseMillis = maxOf(
+                                    OpsDateTime.nowMillis() + 5 * 60_000L,
+                                    reminder.scheduledAtMillis + 60_000L
+                                )
                                 val nextTriggerMillis: Long? = when (reminder.type) {
-                                    ReminderType.DAILY_0740 -> Calendar.getInstance(qatarTz).apply {
-                                        add(Calendar.DAY_OF_YEAR, 1)
-                                        set(Calendar.HOUR_OF_DAY, 7)
-                                        set(Calendar.MINUTE, 40)
-                                        set(Calendar.SECOND, 0)
-                                        set(Calendar.MILLISECOND, 0)
-                                    }.timeInMillis
-                                    ReminderType.DAILY_1530 -> Calendar.getInstance(qatarTz).apply {
-                                        add(Calendar.DAY_OF_YEAR, 1)
-                                        set(Calendar.HOUR_OF_DAY, 15)
-                                        set(Calendar.MINUTE, 30)
-                                        set(Calendar.SECOND, 0)
-                                        set(Calendar.MILLISECOND, 0)
-                                    }.timeInMillis
-                                    ReminderType.WEEKLY_REPORT_FRI -> Calendar.getInstance(qatarTz).apply {
-                                        add(Calendar.DAY_OF_YEAR, 1)
-                                        while (get(Calendar.DAY_OF_WEEK) != Calendar.SATURDAY) {
-                                            add(Calendar.DAY_OF_YEAR, 1)
-                                        }
-                                        set(Calendar.HOUR_OF_DAY, 16)
-                                        set(Calendar.MINUTE, 0)
-                                        set(Calendar.SECOND, 0)
-                                        set(Calendar.MILLISECOND, 0)
-                                    }.timeInMillis
-                                    ReminderType.MONTHLY_REPORT_EOM -> Calendar.getInstance(qatarTz).apply {
-                                        add(Calendar.MONTH, 1)
-                                        set(Calendar.DAY_OF_MONTH, 1)
-                                        set(Calendar.HOUR_OF_DAY, 9)
-                                        set(Calendar.MINUTE, 0)
-                                        set(Calendar.SECOND, 0)
-                                        set(Calendar.MILLISECOND, 0)
-                                    }.timeInMillis
+                                    ReminderType.DAILY_0740 -> OpsDateTime.nextDailyAt(7, 40, nextBaseMillis)
+                                    ReminderType.DAILY_1530 -> OpsDateTime.nextDailyAt(15, 30, nextBaseMillis)
+                                    ReminderType.SAT_AUDIT_0900 -> OpsDateTime.nextWeeklySaturday(9, 0, nextBaseMillis)
+                                    ReminderType.WEEKLY_REPORT_FRI -> OpsDateTime.nextWeeklySaturday(16, 0, nextBaseMillis)
+                                    ReminderType.MONTHLY_REPORT_EOM -> OpsDateTime.nextFirstOfMonth(9, 0, nextBaseMillis)
                                     else -> null
                                 }
                                 if (nextTriggerMillis != null) {
                                     val updated = reminder.copy(
                                         scheduledAtMillis = nextTriggerMillis,
-                                        snoozedUntilMillis = null
+                                        snoozedUntilMillis = null,
+                                        updatedAtMillis = OpsDateTime.nowMillis(),
+                                        syncStatus = com.example.data.db.SyncStatus.PENDING,
+                                        syncError = ""
                                     )
-                                    dao.upsert(updated)
+                                    dao.upsertSafe(updated)
                                     scheduler.scheduleReminder(updated)
+                                    com.example.data.cloud.FirestoreSyncWorker.enqueue(context)
                                 }
+                            } else if (reminder?.isDeleted == true) {
+                                scheduler.cancelReminder(reminder.id)
                             }
                         }
                     }
@@ -86,11 +72,18 @@ class OpsReminderReceiver : BroadcastReceiver() {
                         if (reminderId != null) {
                             NotificationManagerCompat.from(context).cancel(notifId)
                             val reminder = dao.getById(reminderId)
-                            if (reminder != null) {
+                            if (reminder != null && !reminder.isDeleted) {
                                 val snoozedUntil = System.currentTimeMillis() + 30 * 60 * 1000L
-                                val updated = reminder.copy(snoozedUntilMillis = snoozedUntil, isDone = false)
-                                dao.upsert(updated)
+                                val updated = reminder.copy(
+                                    snoozedUntilMillis = snoozedUntil,
+                                    isDone = false,
+                                    updatedAtMillis = OpsDateTime.nowMillis(),
+                                    syncStatus = com.example.data.db.SyncStatus.PENDING,
+                                    syncError = ""
+                                )
+                                dao.upsertSafe(updated)
                                 scheduler.scheduleReminder(updated)
+                                com.example.data.cloud.FirestoreSyncWorker.enqueue(context)
                             }
                         }
                     }
@@ -98,14 +91,25 @@ class OpsReminderReceiver : BroadcastReceiver() {
                         if (reminderId != null) {
                             NotificationManagerCompat.from(context).cancel(notifId)
                             val reminder = dao.getById(reminderId)
-                            if (reminder != null) {
-                                val updated = reminder.copy(isDone = true, snoozedUntilMillis = null)
-                                dao.upsert(updated)
+                            if (reminder != null && !reminder.isDeleted) {
+                                val updated = reminder.copy(
+                                    isDone = true,
+                                    snoozedUntilMillis = null,
+                                    updatedAtMillis = OpsDateTime.nowMillis(),
+                                    syncStatus = com.example.data.db.SyncStatus.PENDING,
+                                    syncError = ""
+                                )
+                                dao.upsertSafe(updated)
                                 scheduler.cancelReminder(reminder.id)
+                                com.example.data.cloud.FirestoreSyncWorker.enqueue(context)
                             }
                         }
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                android.util.Log.e("OpsReminderReceiver", "Reminder receiver failed for action=$action", t)
             } finally {
                 pendingResult.finish()
             }
@@ -116,6 +120,7 @@ class OpsReminderReceiver : BroadcastReceiver() {
         const val ACTION_TRIGGER = "com.example.masaken.ACTION_TRIGGER_REMINDER"
         const val ACTION_SNOOZE = "com.example.masaken.ACTION_SNOOZE_REMINDER"
         const val ACTION_MARK_DONE = "com.example.masaken.ACTION_DONE_REMINDER"
+        const val ACTION_DAILY_DIGEST_1900 = "com.example.masaken.ACTION_DAILY_DIGEST_1900"
         const val EXTRA_REMINDER_ID = "extra_reminder_id"
         const val EXTRA_NOTIF_ID = "extra_notif_id"
     }

@@ -1,26 +1,54 @@
 {
   "entities": {
-    "UserProfile": {
-      "title": "UserProfile",
-      "description": "Authenticated operator profile and last sign-in audit metadata.",
+    "WorkspaceMeta": {
+      "title": "WorkspaceMeta",
+      "description": "Shared operational workspace metadata and bootstrap owner.",
       "type": "object",
       "properties": {
-        "uid": { "type": "string", "description": "Firebase Auth UID matching document ID." },
-        "email": { "type": "string", "description": "Signed-in Google account email." },
-        "displayName": { "type": "string", "description": "Display name of operator." },
-        "role": { "type": "string", "description": "Operator role label." },
-        "lastSignInAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest sign-in." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable profile creation timestamp." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Last update timestamp." }
+        "workspaceId": { "type": "string" },
+        "name": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "name", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "AllowedStaff": {
+      "title": "AllowedStaff",
+      "description": "Allowlisted Gmail address (lowercased doc ID) managed exclusively by the two authorized owner admins.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["admin", "operator", "viewer", "revoked"] },
+        "note": { "type": "string" },
+        "addedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "role", "addedBy", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Authenticated workspace member profile (verified Gmail) and last sign-in audit metadata.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "authProvider": { "type": "string" },
+        "role": { "type": "string", "enum": ["admin", "operator", "viewer", "revoked"] },
+        "lastSignInAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "displayName", "role", "lastSignInAt", "createdAt", "updatedAt"]
     },
     "KeyRegisterDoc": {
       "title": "KeyRegisterDoc",
-      "description": "WSF-PMD-F-07 Key / Access Card Register entry synced per user.",
+      "description": "WSF-PMD-F-07 Key / Access Card Register entry in shared workspace.",
       "type": "object",
       "properties": {
-        "si": { "type": "integer", "description": "Serial index (SI >= 1)." },
+        "si": { "type": "integer" },
         "dateOut": { "type": "string" },
         "timeOut": { "type": "string" },
         "flatUnitLocation": { "type": "string" },
@@ -35,16 +63,24 @@
         "remarks": { "type": "string" },
         "status": {
           "type": "string",
-          "enum": ["Key returned", "Key issued", "Key issued to tenant", "Move-In Keys Given to Client", "Key not yet returned"]
+          "description": "Canonical key status or verbatim unstandardized/blank Excel status awaiting Needs Review."
         },
+        "workOrderNumber": { "type": "string" },
+        "createdAtMillis": { "type": "integer" },
         "updatedAtMillis": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "isDeleted": { "type": "boolean" },
+        "deletedAtMillis": { "type": "integer" },
+        "deletedBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "si", "dateOut", "timeOut", "flatUnitLocation", "keyCardType",
         "purpose", "issuedTo", "qidOrNote", "dateIn", "timeIn",
-        "returnedBy", "remarks", "status", "updatedAtMillis", "createdAt", "updatedAt"
+        "returnedBy", "remarks", "status",
+        "createdAtMillis", "updatedAtMillis", "updatedBy", "isDeleted", "deletedBy",
+        "createdAt", "updatedAt"
       ]
     },
     "VisitorDayDoc": {
@@ -59,12 +95,20 @@
         "viewingCount": { "type": "integer" },
         "flatDetails": { "type": "string" },
         "notes": { "type": "string" },
+        "createdAtMillis": { "type": "integer" },
+        "updatedAtMillis": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "isDeleted": { "type": "boolean" },
+        "deletedAtMillis": { "type": "integer" },
+        "deletedBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "dateIso", "displayDate", "monthKey", "visitorCount", "viewingCount",
-        "flatDetails", "notes", "createdAt", "updatedAt"
+        "flatDetails", "notes",
+        "createdAtMillis", "updatedAtMillis", "updatedBy", "isDeleted", "deletedBy",
+        "createdAt", "updatedAt"
       ]
     },
     "MaintenanceRequestDoc": {
@@ -80,12 +124,62 @@
         "qidNumber": { "type": "string" },
         "flatDetails": { "type": "string" },
         "requestDetails": { "type": "string" },
+        "createdAtMillis": { "type": "integer" },
+        "updatedAtMillis": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "isDeleted": { "type": "boolean" },
+        "deletedAtMillis": { "type": "integer" },
+        "deletedBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "sn", "date", "names", "phoneNumber", "workOrderNumber",
-        "qidNumber", "flatDetails", "requestDetails", "createdAt", "updatedAt"
+        "qidNumber", "flatDetails", "requestDetails",
+        "createdAtMillis", "updatedAtMillis", "updatedBy", "isDeleted", "deletedBy",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "WorkOrderDoc": {
+      "title": "WorkOrderDoc",
+      "description": "PM Work Order tracking request, PM Rep sign-off (Mr. Shajith/Mr. Rodel), Tenant sign-off gate, and handover to Mr. Sandeep.",
+      "type": "object",
+      "properties": {
+        "sn": { "type": "integer" },
+        "workOrderNumber": { "type": "string" },
+        "requestDate": { "type": "string" },
+        "category": { "type": "string" },
+        "flatUnitLocation": { "type": "string" },
+        "tenantName": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "qidNumber": { "type": "string" },
+        "description": { "type": "string" },
+        "requestedVia": { "type": "string" },
+        "pmRepName": { "type": "string" },
+        "pmSigned": { "type": "boolean" },
+        "pmSignedDate": { "type": "string" },
+        "tenantSigned": { "type": "boolean" },
+        "tenantSignedDate": { "type": "string" },
+        "handedToName": { "type": "string" },
+        "handedOver": { "type": "boolean" },
+        "handedOverDate": { "type": "string" },
+        "remarks": { "type": "string" },
+        "createdAtMillis": { "type": "integer" },
+        "updatedAtMillis": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "isDeleted": { "type": "boolean" },
+        "deletedAtMillis": { "type": "integer" },
+        "deletedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sn", "workOrderNumber", "requestDate", "category", "flatUnitLocation",
+        "tenantName", "phoneNumber", "qidNumber", "description", "requestedVia",
+        "pmRepName", "pmSigned", "pmSignedDate", "tenantSigned", "tenantSignedDate",
+        "handedToName", "handedOver", "handedOverDate", "remarks",
+        "createdAtMillis", "updatedAtMillis", "updatedBy", "isDeleted", "deletedBy",
+        "createdAt", "updatedAt"
       ]
     },
     "SportsBookingDoc": {
@@ -104,12 +198,21 @@
         "durationPlayed": { "type": "number" },
         "remarks": { "type": "string" },
         "attachmentPath": { "type": "string" },
+        "attachmentCloudPath": { "type": "string" },
+        "createdAtMillis": { "type": "integer" },
+        "updatedAtMillis": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "isDeleted": { "type": "boolean" },
+        "deletedAtMillis": { "type": "integer" },
+        "deletedBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "sn", "sport", "date", "time", "name", "unitDetails",
-        "discount", "referenceNo", "durationPlayed", "remarks", "createdAt", "updatedAt"
+        "discount", "referenceNo", "durationPlayed", "remarks", "attachmentCloudPath",
+        "createdAtMillis", "updatedAtMillis", "updatedBy", "isDeleted", "deletedBy",
+        "createdAt", "updatedAt"
       ]
     },
     "OpsReminderDoc": {
@@ -129,12 +232,20 @@
         "snoozedUntilMillis": { "type": "integer" },
         "done": { "type": "boolean" },
         "checklistMask": { "type": "integer" },
+        "createdAtMillis": { "type": "integer" },
+        "updatedAtMillis": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "isDeleted": { "type": "boolean" },
+        "deletedAtMillis": { "type": "integer" },
+        "deletedBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "id", "type", "title", "message", "scheduledAtMillis",
-        "done", "checklistMask", "createdAt", "updatedAt"
+        "done", "checklistMask",
+        "createdAtMillis", "updatedAtMillis", "updatedBy", "isDeleted", "deletedBy",
+        "createdAt", "updatedAt"
       ]
     },
     "InspectionReportDoc": {
@@ -150,13 +261,21 @@
         "summaryNote": { "type": "string" },
         "localFilePath": { "type": "string" },
         "driveFileId": { "type": "string" },
+        "attachmentCloudPath": { "type": "string" },
         "createdAtMillis": { "type": "integer" },
+        "updatedAtMillis": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "isDeleted": { "type": "boolean" },
+        "deletedAtMillis": { "type": "integer" },
+        "deletedBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "id", "buildingName", "inspectionDate", "inspectorName", "itemCount",
-        "summaryNote", "localFilePath", "driveFileId", "createdAtMillis", "createdAt", "updatedAt"
+        "summaryNote", "localFilePath", "driveFileId", "attachmentCloudPath",
+        "createdAtMillis", "updatedAtMillis", "updatedBy", "isDeleted", "deletedBy",
+        "createdAt", "updatedAt"
       ]
     },
     "ReportDispatchDoc": {
@@ -165,7 +284,7 @@
       "type": "object",
       "properties": {
         "id": { "type": "string" },
-        "reportType": { "type": "string", "enum": ["INSPECTION", "WEEKLY", "MONTHLY"] },
+        "reportType": { "type": "string", "enum": ["INSPECTION", "WEEKLY", "MONTHLY", "DAILY_DIGEST", "KAHRAMAA"] },
         "subject": { "type": "string" },
         "periodLabel": { "type": "string" },
         "recipientsTo": { "type": "string" },
@@ -173,50 +292,267 @@
         "attachmentNames": { "type": "string" },
         "localPaths": { "type": "string" },
         "driveStatus": { "type": "string" },
-        "dispatchChannel": { "type": "string", "enum": ["GMAIL_API", "EMAIL_INTENT", "LOCAL_ARCHIVE"] },
+        "attachmentCloudPath": { "type": "string" },
+        "dispatchChannel": {
+          "type": "string",
+          "enum": ["GMAIL_API", "EMAIL_INTENT", "MAIL_APP_INTENT", "LOCAL_ARCHIVE", "DRIVE_ARCHIVE_ONLY"]
+        },
         "sentAtMillis": { "type": "integer" },
+        "createdAtMillis": { "type": "integer" },
+        "updatedAtMillis": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "isDeleted": { "type": "boolean" },
+        "deletedAtMillis": { "type": "integer" },
+        "deletedBy": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "id", "reportType", "subject", "periodLabel", "recipientsTo", "recipientsCc",
-        "attachmentNames", "localPaths", "driveStatus", "dispatchChannel", "sentAtMillis",
+        "attachmentNames", "localPaths", "driveStatus", "attachmentCloudPath", "dispatchChannel", "sentAtMillis",
+        "createdAtMillis", "updatedAtMillis", "updatedBy", "isDeleted", "deletedBy",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "AuditLogDoc": {
+      "title": "AuditLogDoc",
+      "description": "Immutable append-only operational audit trail.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityKey": { "type": "string" },
+        "action": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorLabel": { "type": "string" },
+        "timestampMillis": { "type": "integer" },
+        "oldValueJson": { "type": "string" },
+        "newValueJson": { "type": "string" },
+        "summary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "entityType", "entityKey", "action", "actorUid", "actorLabel",
+        "timestampMillis", "oldValueJson", "newValueJson", "summary", "createdAt"
+      ]
+    },
+    "DriveMasterDoc": {
+      "title": "DriveMasterDoc",
+      "description": "Linked shared Google Drive master .xlsx pointer with uploader-only delete/replace protection.",
+      "type": "object",
+      "properties": {
+        "folderId": { "type": "string" },
+        "folderName": { "type": "string" },
+        "masterFileId": { "type": "string" },
+        "masterFileName": { "type": "string" },
+        "webViewLink": { "type": "string" },
+        "headRevisionId": { "type": "string" },
+        "driveModifiedTime": { "type": "string" },
+        "uploaderEmail": { "type": "string" },
+        "rowFingerprint": { "type": "string" },
+        "autoMirrorEnabled": { "type": "boolean" },
+        "lastUpdatedByEmail": { "type": "string" },
+        "lastUpdatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "folderId", "folderName", "masterFileId", "masterFileName", "webViewLink",
+        "headRevisionId", "driveModifiedTime", "uploaderEmail", "rowFingerprint",
+        "autoMirrorEnabled", "lastUpdatedByEmail", "lastUpdatedAtMillis", "createdAt", "updatedAt"
+      ]
+    },
+    "DigestConfigDoc": {
+      "title": "DigestConfigDoc",
+      "description": "7:00 PM Asia/Qatar daily change digest email configuration and last-sent deduplication state.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "hourQatar": { "type": "integer" },
+        "minuteQatar": { "type": "integer" },
+        "recipientEmail": { "type": "string" },
+        "includeXlsxAttachment": { "type": "boolean" },
+        "lastSentDateIso": { "type": "string" },
+        "lastSentAtMillis": { "type": "integer" },
+        "lastSummary": { "type": "string" },
+        "updatedByEmail": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "enabled", "hourQatar", "minuteQatar", "recipientEmail",
+        "includeXlsxAttachment", "lastSentDateIso", "lastSentAtMillis",
+        "lastSummary", "updatedByEmail", "createdAt", "updatedAt"
+      ]
+    },
+    "SpareKeyDoc": {
+      "title": "SpareKeyDoc",
+      "description": "Per-flat office spare key stock balance updated on Move-In/Move-Out movements and manual adjustments.",
+      "type": "object",
+      "properties": {
+        "unitCode": { "type": "string" },
+        "officeKeyCount": { "type": "integer" },
+        "lastMovementType": { "type": "string" },
+        "lastKeyDelta": { "type": "integer" },
+        "lastRelatedKeySi": { "type": "integer" },
+        "notes": { "type": "string" },
+        "createdAtMillis": { "type": "integer" },
+        "updatedAtMillis": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "isDeleted": { "type": "boolean" },
+        "deletedAtMillis": { "type": "integer" },
+        "deletedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "unitCode", "officeKeyCount", "lastMovementType", "lastKeyDelta", "notes",
+        "createdAtMillis", "updatedAtMillis", "updatedBy", "isDeleted", "deletedBy",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "KahramaaAccountDoc": {
+      "title": "KahramaaAccountDoc",
+      "description": "Per-flat Kahramaa utility account, electricity/water meter numbers, resident/account holder, and status.",
+      "type": "object",
+      "properties": {
+        "unitCode": { "type": "string" },
+        "kahramaaNumber": { "type": "string" },
+        "electricityMeterNumber": { "type": "string" },
+        "waterMeterNumber": { "type": "string" },
+        "accountHolderName": { "type": "string" },
+        "status": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAtMillis": { "type": "integer" },
+        "updatedAtMillis": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "isDeleted": { "type": "boolean" },
+        "deletedAtMillis": { "type": "integer" },
+        "deletedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "unitCode", "kahramaaNumber", "electricityMeterNumber", "waterMeterNumber",
+        "accountHolderName", "status", "notes",
+        "createdAtMillis", "updatedAtMillis", "updatedBy", "isDeleted", "deletedBy",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "KahramaaReadingDoc": {
+      "title": "KahramaaReadingDoc",
+      "description": "Kahramaa Move-In/Out meter assignment form record with extracted electric/water meter readings and PDF/photo references.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "unitCode": { "type": "string" },
+        "page2UnitLabel": { "type": "string" },
+        "clusterArea": { "type": "string" },
+        "buildingNo": { "type": "string" },
+        "apartmentNo": { "type": "string" },
+        "movementType": { "type": "string", "enum": ["MOVE_OUT", "MOVE_IN"] },
+        "readingDateIso": { "type": "string" },
+        "readingDateOrdinal": { "type": "string" },
+        "parentMeterNumber": { "type": "string" },
+        "electricMeterNumber": { "type": "string" },
+        "electricReadingKwh": { "type": "string" },
+        "waterMeterNumber": { "type": "string" },
+        "waterReadingM3": { "type": "string" },
+        "electricPhotoPath": { "type": "string" },
+        "waterPhotoPath": { "type": "string" },
+        "electricPhotoCloudPath": { "type": "string" },
+        "waterPhotoCloudPath": { "type": "string" },
+        "pdfLocalPath": { "type": "string" },
+        "pdfCloudPath": { "type": "string" },
+        "representativeName": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAtMillis": { "type": "integer" },
+        "updatedAtMillis": { "type": "integer" },
+        "updatedBy": { "type": "string" },
+        "isDeleted": { "type": "boolean" },
+        "deletedAtMillis": { "type": "integer" },
+        "deletedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "unitCode", "page2UnitLabel", "clusterArea", "buildingNo", "apartmentNo",
+        "movementType", "readingDateIso", "readingDateOrdinal", "parentMeterNumber",
+        "electricMeterNumber", "electricReadingKwh", "waterMeterNumber", "waterReadingM3",
+        "electricPhotoCloudPath", "waterPhotoCloudPath", "pdfCloudPath", "representativeName", "notes",
+        "createdAtMillis", "updatedAtMillis", "updatedBy", "isDeleted", "deletedBy",
         "createdAt", "updatedAt"
       ]
     }
   },
   "firestore": {
-    "/users/{userId}": {
-      "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Owner-isolated operator profile."
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMeta" },
+      "description": "Shared operational workspace root."
     },
-    "/users/{userId}/keys/{keyId}": {
+    "/workspaces/{workspaceId}/allowedStaff/{emailId}": {
+      "schema": { "$ref": "#/entities/AllowedStaff" },
+      "description": "Allowlisted staff emails managed strictly by the two owner admins."
+    },
+    "/workspaces/{workspaceId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Authenticated workspace member profiles."
+    },
+    "/workspaces/{workspaceId}/keys/{keyId}": {
       "schema": { "$ref": "#/entities/KeyRegisterDoc" },
-      "description": "Owner-isolated Key Register rows."
+      "description": "Shared Key Register rows."
     },
-    "/users/{userId}/visitorDays/{dateIso}": {
+    "/workspaces/{workspaceId}/visitorDays/{dateIso}": {
       "schema": { "$ref": "#/entities/VisitorDayDoc" },
-      "description": "Owner-isolated PM Visitor daily counts."
+      "description": "Shared PM Visitor daily counts."
     },
-    "/users/{userId}/maintenanceRequests/{reqId}": {
+    "/workspaces/{workspaceId}/maintenanceRequests/{reqId}": {
       "schema": { "$ref": "#/entities/MaintenanceRequestDoc" },
-      "description": "Owner-isolated Maintenance Work Orders."
+      "description": "Shared Maintenance Work Orders."
     },
-    "/users/{userId}/sportsBookings/{bookingId}": {
+    "/workspaces/{workspaceId}/workOrders/{woId}": {
+      "schema": { "$ref": "#/entities/WorkOrderDoc" },
+      "description": "PM Work Orders tracking Waseef request, PM rep sign, tenant sign, and Sandeep handover."
+    },
+    "/workspaces/{workspaceId}/sportsBookings/{bookingId}": {
       "schema": { "$ref": "#/entities/SportsBookingDoc" },
-      "description": "Owner-isolated Padel & Football court bookings."
+      "description": "Shared Padel & Football court bookings."
     },
-    "/users/{userId}/reminders/{reminderId}": {
+    "/workspaces/{workspaceId}/reminders/{reminderId}": {
       "schema": { "$ref": "#/entities/OpsReminderDoc" },
-      "description": "Owner-isolated operational reminders & daily checklists."
+      "description": "Shared operational reminders & daily checklists."
     },
-    "/users/{userId}/inspectionReports/{reportId}": {
+    "/workspaces/{workspaceId}/inspectionReports/{reportId}": {
       "schema": { "$ref": "#/entities/InspectionReportDoc" },
-      "description": "Owner-isolated building inspection XLSX report logs."
+      "description": "Shared building inspection XLSX report logs."
     },
-    "/users/{userId}/reportDispatches/{dispatchId}": {
+    "/workspaces/{workspaceId}/reportDispatches/{dispatchId}": {
       "schema": { "$ref": "#/entities/ReportDispatchDoc" },
-      "description": "Owner-isolated weekly/monthly/inspection report dispatch logs."
+      "description": "Shared report dispatch logs."
+    },
+    "/workspaces/{workspaceId}/auditLog/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogDoc" },
+      "description": "Append-only shared audit trail."
+    },
+    "/workspaces/{workspaceId}/driveSync/master": {
+      "schema": { "$ref": "#/entities/DriveMasterDoc" },
+      "description": "Single shared Google Drive master XLSX metadata and revision pointer."
+    },
+    "/workspaces/{workspaceId}/digestConfig/daily1900": {
+      "schema": { "$ref": "#/entities/DigestConfigDoc" },
+      "description": "Daily 19:00 Asia/Qatar change digest configuration and dispatch state."
+    },
+    "/workspaces/{workspaceId}/spareKeys/{unitId}": {
+      "schema": { "$ref": "#/entities/SpareKeyDoc" },
+      "description": "Per-flat office spare key inventory counts."
+    },
+    "/workspaces/{workspaceId}/kahramaaAccounts/{unitId}": {
+      "schema": { "$ref": "#/entities/KahramaaAccountDoc" },
+      "description": "Per-flat Kahramaa utility account and meter details."
+    },
+    "/workspaces/{workspaceId}/kahramaaReadings/{readingId}": {
+      "schema": { "$ref": "#/entities/KahramaaReadingDoc" },
+      "description": "Kahramaa Move-In/Out meter assignment forms and reading history."
     }
   }
 }

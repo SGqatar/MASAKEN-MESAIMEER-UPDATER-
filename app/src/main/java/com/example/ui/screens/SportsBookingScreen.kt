@@ -11,15 +11,19 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -29,16 +33,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.HomeWork
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.SportsTennis
-import androidx.compose.material.icons.filled.TextSnippet
+import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.automirrored.filled.TextSnippet
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -56,23 +64,29 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.data.OpsDateTime
 import com.example.data.ai.ParsedBookingDraft
 import com.example.data.db.SportsBookingEntity
 import com.example.ui.AiVisionUiState
@@ -80,7 +94,16 @@ import com.example.ui.SportFilter
 import com.example.ui.components.AnimatedDecimalCounter
 import com.example.ui.components.AnimatedIntCounter
 import com.example.ui.components.LivePulseBeacon
+import com.example.ui.components.OpsBubbleChip
+import com.example.ui.components.OpsGlidingPillTabs
+import com.example.ui.components.OpsSheetHeader
 import com.example.ui.components.OpsStatusPill
+import com.example.ui.components.OpsSuggestionBar
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.example.ui.components.OpsSuggestionEngine
+import com.example.ui.components.OpsTabItem
+import com.example.ui.components.RecordSyncBadge
 import com.example.ui.components.SpringButton
 import com.example.ui.components.SpringFloatingActionButton
 import com.example.ui.components.SpringListItemContainer
@@ -106,6 +129,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SportsBookingScreen(
     allBookings: List<SportsBookingEntity>,
@@ -123,34 +147,50 @@ fun SportsBookingScreen(
     onResetAiVision: () -> Unit,
     onSaveBooking: (SportsBookingEntity) -> Unit,
     onDeleteBooking: (Int) -> Unit,
+    canDeleteRecords: Boolean = false,
+    canEditRecords: Boolean = true,
     onOpenLiveIngest: () -> Unit,
     onExportCsv: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var editingBooking by remember { mutableStateOf<SportsBookingEntity?>(null) }
     var showQuickParserSheet by remember { mutableStateOf(false) }
+    var showUnitFilterSheet by remember { mutableStateOf(false) }
 
+    val todayIso = remember { OpsDateTime.todayIso() }
+    val todayDisplay = remember { OpsDateTime.todayDisplay() }
+    val yesterdayIso = remember { OpsDateTime.yesterdayIso() }
+    val yesterdayDisplay = remember { OpsDateTime.yesterdayDisplay() }
+    val monthUpper = remember { OpsDateTime.currentMonthLabel().uppercase(Locale.ROOT) }
     val footballList = remember(allBookings) { allBookings.filter { it.sport.equals("FOOTBALL", true) } }
     val padelList = remember(allBookings) { allBookings.filter { it.sport.equals("PADEL", true) } }
     val footballHours = remember(footballList) { footballList.sumOf { it.durationPlayed } }
     val padelHours = remember(padelList) { padelList.sumOf { it.durationPlayed } }
     val activeHours = remember(filteredBookings) { filteredBookings.sumOf { it.durationPlayed } }
-    val hasNov26 = remember(allBookings) { allBookings.any { it.date.startsWith("26/11") } }
+    val hasToday = remember(allBookings, todayIso) {
+        allBookings.any { OpsDateTime.matchesDate(it.date, todayIso) }
+    }
+    val hasYesterday = remember(allBookings, yesterdayIso) {
+        allBookings.any { OpsDateTime.matchesDate(it.date, yesterdayIso) }
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = OpsObsidian,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
-            SpringFloatingActionButton(
-                onClick = {
-                    onResetAiVision()
-                    showQuickParserSheet = true
-                },
-                containerColor = OpsAmber,
-                contentColor = OpsObsidian,
-                modifier = Modifier.testTag("fab_quick_parse_sport")
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = "Quick Parse & Log Booking")
+            if (canEditRecords) {
+                SpringFloatingActionButton(
+                    onClick = {
+                        onResetAiVision()
+                        showQuickParserSheet = true
+                    },
+                    containerColor = OpsAmber,
+                    contentColor = OpsObsidian,
+                    modifier = Modifier.testTag("fab_quick_parse_sport")
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = "Quick Parse & Log Booking")
+                }
             }
         }
     ) { innerPadding ->
@@ -158,13 +198,16 @@ fun SportsBookingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Worksheet Header matching "November 2026"
+            // Worksheet Header
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .widthIn(max = 640.dp)
+                        .fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -177,30 +220,35 @@ fun SportsBookingScreen(
                         Spacer(Modifier.height(4.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OpsStatusPill(
-                                label = "NOVEMBER 2026 SHEET",
+                                label = "$monthUpper SHEET",
                                 containerColor = OpsAmberDeep,
                                 contentColor = OpsAmber
                             )
+                            val freeCount = remember(allBookings) {
+                                allBookings.count { it.discount.equals("FREE", ignoreCase = true) }
+                            }
                             OpsStatusPill(
-                                label = "ALL FREE",
+                                label = "$freeCount FREE",
                                 containerColor = OpsEmeraldDeep,
                                 contentColor = OpsEmerald
                             )
+                            if (!canEditRecords) {
+                                OpsStatusPill(
+                                    label = "VIEW-ONLY",
+                                    containerColor = OpsAmberDeep,
+                                    contentColor = OpsAmber
+                                )
+                            }
                         }
                     }
-                    Row {
-                        IconButton(
-                            onClick = onOpenLiveIngest,
-                            modifier = Modifier.testTag("sports_live_ingest_button")
-                        ) {
-                            Icon(Icons.Filled.UploadFile, contentDescription = "Live Add or Update via XLSX, CSV, or Photo", tint = OpsCyan)
-                        }
-                        IconButton(
-                            onClick = onExportCsv,
-                            modifier = Modifier.testTag("export_sports_csv_button")
-                        ) {
-                            Icon(Icons.Filled.Download, contentDescription = "Export Padel & Football CSV", tint = OpsAmber)
-                        }
+                    Spacer(Modifier.width(8.dp))
+                    IconButton(
+                        onClick = onExportCsv,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("export_sports_csv_button")
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = "Export Padel & Football CSV", tint = OpsAmber)
                     }
                 }
             }
@@ -210,7 +258,10 @@ fun SportsBookingScreen(
                 Card(
                     colors = CardDefaults.cardColors(containerColor = OpsConsole),
                     border = BorderStroke(1.dp, OpsAmber.copy(alpha = 0.4f)),
-                    shape = MaterialTheme.shapes.large
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier
+                        .widthIn(max = 640.dp)
+                        .fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Row(
@@ -253,8 +304,8 @@ fun SportsBookingScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (hasNov26) OpsEmeraldDeep else OpsAmberDeep)
-                                .clickable {
+                                .background(if (hasToday) OpsEmeraldDeep else OpsAmberDeep)
+                                .clickable(enabled = canEditRecords) {
                                     onResetAiVision()
                                     showQuickParserSheet = true
                                 }
@@ -263,104 +314,139 @@ fun SportsBookingScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                LivePulseBeacon(color = if (hasNov26) OpsEmerald else OpsAmber, size = 7.dp)
+                                LivePulseBeacon(color = if (hasToday) OpsEmerald else OpsAmber, size = 7.dp)
                                 Spacer(Modifier.width(6.dp))
                                 Icon(
                                     Icons.Filled.Schedule,
                                     contentDescription = null,
-                                    tint = if (hasNov26) OpsEmerald else OpsAmber,
+                                    tint = if (hasToday) OpsEmerald else OpsAmber,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = if (hasNov26) {
-                                        "Nov 26 logged (SN 140–144) • Next-day ~07:40 AM routine logging for prior day's court bookings"
+                                    text = if (hasToday) {
+                                        "Today ($todayDisplay) logged • Next-day ~07:40 AM routine logging for prior day's court bookings"
                                     } else {
-                                        "Nov 26 pending next-day entry (~07:40 AM routine check)"
+                                        "Today ($todayDisplay) pending next-day entry (~07:40 AM routine check)"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = OpsWhite
                                 )
                             }
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (hasNov26) "+ ADD" else "LOG",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (hasNov26) OpsEmerald else OpsAmber
-                            )
+                            if (canEditRecords) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (hasToday) "+ ADD" else "LOG",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (hasToday) OpsEmerald else OpsAmber
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Single-Page Sport Filter Chip Bar ("All", "Football", "Padel") + Date/Unit Quick Filters + Search
+            // Gliding Sport Tabs + Bubble Tool Strip + Search
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 640.dp)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val tabAccent = when (selectedFilter) {
+                        SportFilter.ALL -> OpsAmber
+                        SportFilter.FOOTBALL -> OpsCyan
+                        SportFilter.PADEL -> OpsEmerald
+                    }
+                    val tabContainer = when (selectedFilter) {
+                        SportFilter.ALL -> OpsAmberDeep
+                        SportFilter.FOOTBALL -> OpsCyanDeep
+                        SportFilter.PADEL -> OpsEmeraldDeep
+                    }
+                    OpsGlidingPillTabs(
+                        tabs = listOf(
+                            OpsTabItem("All", "${allBookings.size}", "sport_chip_all"),
+                            OpsTabItem("Football", "${footballList.size}", "sport_chip_football"),
+                            OpsTabItem("Padel", "${padelList.size}", "sport_chip_padel")
+                        ),
+                        selectedIndex = selectedFilter.ordinal,
+                        onSelect = { idx ->
+                            SportFilter.entries.getOrNull(idx)?.let(onSelectFilter)
+                        },
+                        activeAccent = tabAccent,
+                        activeContainer = tabContainer
+                    )
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        SportFilter.entries.forEach { filter ->
-                            val count = when (filter) {
-                                SportFilter.ALL -> allBookings.size
-                                SportFilter.FOOTBALL -> footballList.size
-                                SportFilter.PADEL -> padelList.size
-                            }
-                            FilterChip(
-                                selected = selectedFilter == filter,
-                                onClick = { onSelectFilter(filter) },
-                                label = { Text("${filter.label} ($count)") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = OpsConsole,
-                                    labelColor = OpsSteel,
-                                    selectedContainerColor = OpsAmberDeep,
-                                    selectedLabelColor = OpsAmber
-                                ),
-                                modifier = Modifier.testTag("sport_chip_${filter.name.lowercase()}")
-                            )
-                        }
-                        FilterChip(
-                            selected = selectedDateFilter == "NOV26",
-                            onClick = { onSelectDateFilter(if (selectedDateFilter == "NOV26") "ALL" else "NOV26") },
-                            label = { Text("26-Nov-2026") },
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = OpsConsole,
-                                labelColor = OpsSteel,
-                                selectedContainerColor = OpsCyanDeep,
-                                selectedLabelColor = OpsCyan
-                            ),
-                            modifier = Modifier.testTag("sport_date_nov26")
+                        OpsBubbleChip(
+                            title = "Yesterday",
+                            subtitle = if (hasYesterday) yesterdayDisplay else "$yesterdayDisplay (None)",
+                            icon = Icons.Filled.Today,
+                            accentColor = OpsAmber,
+                            highlighted = selectedDateFilter == "YESTERDAY",
+                            onClick = { onSelectDateFilter(if (selectedDateFilter == "YESTERDAY") "ALL" else "YESTERDAY") },
+                            testTag = "sport_date_yesterday"
                         )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf("MM-A01-22", "MM-E25-22", "MM-A02-17", "MM-D17-33", "MM-F27-37").forEach { unitCode ->
-                            val selectedUnit = searchQuery.equals(unitCode, ignoreCase = true)
-                            FilterChip(
-                                selected = selectedUnit,
-                                onClick = { onSearchQueryChange(if (selectedUnit) "" else unitCode) },
-                                label = { Text(unitCode) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = OpsConsole,
-                                    labelColor = OpsSteel,
-                                    selectedContainerColor = OpsCyanDeep,
-                                    selectedLabelColor = OpsCyan
-                                ),
-                                modifier = Modifier.testTag("sport_unit_chip_$unitCode")
+                        OpsBubbleChip(
+                            title = "Today",
+                            subtitle = todayDisplay,
+                            icon = Icons.Filled.Today,
+                            accentColor = OpsCyan,
+                            highlighted = selectedDateFilter == "TODAY",
+                            onClick = { onSelectDateFilter(if (selectedDateFilter == "TODAY") "ALL" else "TODAY") },
+                            testTag = "sport_date_today"
+                        )
+                        if (canEditRecords) {
+                            OpsBubbleChip(
+                                title = "AI Photo / Text",
+                                subtitle = "Parse booking",
+                                icon = Icons.Filled.AutoAwesome,
+                                accentColor = OpsAmber,
+                                onClick = {
+                                    onResetAiVision()
+                                    showQuickParserSheet = true
+                                },
+                                testTag = "bubble_sports_quick_parse"
+                            )
+                        }
+                        OpsBubbleChip(
+                            title = "Unit Filter",
+                            subtitle = if (searchQuery.isNotBlank()) searchQuery else "Quick pick",
+                            icon = Icons.Filled.HomeWork,
+                            accentColor = OpsEmerald,
+                            highlighted = searchQuery.isNotBlank(),
+                            onClick = { showUnitFilterSheet = true },
+                            testTag = "bubble_sports_unit_filter"
+                        )
+                        if (canEditRecords) {
+                            OpsBubbleChip(
+                                title = "Import .xlsx",
+                                subtitle = "Monthly sheet",
+                                icon = Icons.Filled.UploadFile,
+                                accentColor = OpsCyan,
+                                onClick = onOpenLiveIngest,
+                                testTag = "bubble_sports_import_xlsx"
                             )
                         }
                     }
+
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = onSearchQueryChange,
                         placeholder = { Text("Search name, unit, T-code, date, or SN...") },
                         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = OpsSteel) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { onSearchQueryChange("") }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Clear search", tint = OpsSteel)
+                                }
+                            }
+                        },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -369,7 +455,11 @@ fun SportsBookingScreen(
                 }
             }
 
-            itemsIndexed(filteredBookings, key = { _, booking -> booking.sn }) { index, booking ->
+            itemsIndexed(
+                items = filteredBookings,
+                key = { _, booking -> booking.sn },
+                contentType = { _, _ -> "sports_row" }
+            ) { index, booking ->
                 SpringListItemContainer(itemKey = booking.sn, index = index) {
                     SportsBookingRowCard(
                         booking = booking,
@@ -381,25 +471,27 @@ fun SportsBookingScreen(
                 }
             }
 
-            item { Spacer(Modifier.height(72.dp)) }
+            item { Spacer(Modifier.height(12.dp)) }
         }
     }
 
-    if (showQuickParserSheet) {
+    if (canEditRecords && showQuickParserSheet) {
         SportsQuickEntrySheet(
             initialBooking = SportsBookingEntity(
                 sn = 0,
-                sport = "PADEL",
-                date = "26/11/2026",
-                time = "18:00 - 19:00",
+                sport = "",
+                date = "",
+                time = "",
                 name = "",
                 unitDetails = "",
-                discount = "FREE",
+                discount = "",
                 referenceNo = "",
-                durationPlayed = 1.0,
+                durationPlayed = 0.0,
                 remarks = ""
             ),
+            allBookings = allBookings,
             aiVisionState = aiVisionState,
+            canEdit = true,
             onParseTextOffline = onParseTextOffline,
             onSavePickedPhoto = onSavePickedPhoto,
             onExtractWithGeminiVision = onExtractWithGeminiVision,
@@ -415,7 +507,9 @@ fun SportsBookingScreen(
     editingBooking?.let { target ->
         SportsQuickEntrySheet(
             initialBooking = target,
+            allBookings = allBookings,
             aiVisionState = aiVisionState,
+            canEdit = canEditRecords,
             onParseTextOffline = onParseTextOffline,
             onSavePickedPhoto = onSavePickedPhoto,
             onExtractWithGeminiVision = onExtractWithGeminiVision,
@@ -424,11 +518,113 @@ fun SportsBookingScreen(
                 onSaveBooking(it)
                 editingBooking = null
             },
-            onDelete = {
-                onDeleteBooking(target.sn)
-                editingBooking = null
-            }
+            onDelete = if (canEditRecords && canDeleteRecords) {
+                {
+                    onDeleteBooking(target.sn)
+                    editingBooking = null
+                }
+            } else null
         )
+    }
+
+    if (showUnitFilterSheet) {
+        SportsUnitFilterSheet(
+            allBookings = allBookings,
+            activeQuery = searchQuery,
+            onSelectUnit = { unitCode ->
+                onSearchQueryChange(unitCode)
+                showUnitFilterSheet = false
+            },
+            onDismiss = { showUnitFilterSheet = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun SportsUnitFilterSheet(
+    allBookings: List<SportsBookingEntity>,
+    activeQuery: String,
+    onSelectUnit: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var unitSearch by remember { mutableStateOf("") }
+    val allUnits = remember(allBookings) {
+        val defaults = listOf("MM-A01-22", "MM-E25-22", "MM-A02-17", "MM-D17-33", "MM-F27-37")
+        val dynamic = allBookings.mapNotNull { it.unitDetails.trim().uppercase().takeIf { u -> u.isNotBlank() } }
+        (defaults + dynamic).distinct()
+    }
+    val visibleUnits = remember(allUnits, unitSearch) {
+        val q = unitSearch.trim().lowercase()
+        if (q.isBlank()) allUnits else allUnits.filter { it.lowercase().contains(q) }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = OpsSlate,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            OpsSheetHeader(
+                title = "Unit Quick Filter",
+                subtitle = "${allUnits.size} units logged • Tap to filter",
+                icon = Icons.Filled.HomeWork,
+                accentColor = OpsEmerald,
+                onDismiss = onDismiss,
+                closeTestTag = "close_sports_unit_sheet"
+            )
+            OutlinedTextField(
+                value = unitSearch,
+                onValueChange = { unitSearch = it },
+                placeholder = { Text("Search unit code (e.g. MM-A01)...") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = OpsSteel) },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sports_unit_sheet_search")
+            )
+            if (activeQuery.isNotBlank()) {
+                SpringOutlinedButton(
+                    onClick = { onSelectUnit("") },
+                    border = BorderStroke(1.dp, OpsAmber.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Clear Active Filter ($activeQuery)", color = OpsAmber)
+                }
+            }
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(260.dp)
+                    .verticalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                visibleUnits.forEach { unitCode ->
+                    val selected = activeQuery.equals(unitCode, ignoreCase = true)
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectUnit(if (selected) "" else unitCode) },
+                        label = { Text(unitCode) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = OpsConsole,
+                            labelColor = OpsSteel,
+                            selectedContainerColor = OpsCyanDeep,
+                            selectedLabelColor = OpsCyan
+                        ),
+                        modifier = Modifier.testTag("sport_unit_chip_$unitCode")
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -448,7 +644,6 @@ private fun SportsBookingRowCard(
         shape = MaterialTheme.shapes.medium,
         modifier = Modifier
             .fillMaxWidth()
-            .springPressScale(cardInteraction, pressedScale = 0.98f)
             .testTag("sports_row_${booking.sn}")
             .clickable(
                 interactionSource = cardInteraction,
@@ -462,7 +657,11 @@ private fun SportsBookingRowCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Icon(
                         imageVector = if (isFootball) Icons.Filled.SportsSoccer else Icons.Filled.SportsTennis,
                         contentDescription = booking.sport,
@@ -478,12 +677,22 @@ private fun SportsBookingRowCard(
                         Icon(Icons.Filled.Image, contentDescription = "Has photo attachment", tint = OpsAmber, modifier = Modifier.size(16.dp))
                     }
                 }
+                Spacer(Modifier.width(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OpsStatusPill(
-                        label = booking.discount.ifBlank { "FREE" },
-                        containerColor = OpsEmeraldDeep,
-                        contentColor = OpsEmerald
-                    )
+                    if (booking.hasReviewFlag) {
+                        OpsStatusPill(
+                            label = if (booking.dateNeedsReview) "DATE REVIEW" else "NEEDS REVIEW",
+                            containerColor = OpsAmberDeep,
+                            contentColor = OpsAmber
+                        )
+                    }
+                    if (booking.discount.isNotBlank()) {
+                        OpsStatusPill(
+                            label = booking.discount,
+                            containerColor = OpsEmeraldDeep,
+                            contentColor = OpsEmerald
+                        )
+                    }
                     OpsStatusPill(
                         label = String.format(Locale.US, "%.1fh", booking.durationPlayed),
                         containerColor = sportDeep,
@@ -493,13 +702,13 @@ private fun SportsBookingRowCard(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "${booking.name} (${booking.unitDetails.ifBlank { "-" }})",
+                text = "${booking.name.ifBlank { "-" }} (${booking.unitDetails.ifBlank { "-" }})",
                 style = MaterialTheme.typography.titleMedium,
                 color = OpsWhite
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "${booking.date}  |  ${booking.time}  |  Ref: ${booking.referenceNo.ifBlank { "-" }}",
+                text = "${OpsDateTime.formatForDisplay(booking.date)}  |  ${OpsDateTime.formatTimeAmPm(booking.time)}  |  Ref: ${booking.referenceNo.ifBlank { "-" }}",
                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = OpsTabularFontFamily),
                 color = OpsSteel
             )
@@ -511,6 +720,16 @@ private fun SportsBookingRowCard(
                     color = OpsSteel.copy(alpha = 0.85f)
                 )
             }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                RecordSyncBadge(
+                    syncStatus = booking.syncStatus,
+                    syncError = booking.syncError
+                )
+            }
         }
     }
 }
@@ -519,7 +738,9 @@ private fun SportsBookingRowCard(
 @Composable
 private fun SportsQuickEntrySheet(
     initialBooking: SportsBookingEntity,
+    allBookings: List<SportsBookingEntity> = emptyList(),
     aiVisionState: AiVisionUiState,
+    canEdit: Boolean = true,
     onParseTextOffline: (String, String?) -> ParsedBookingDraft,
     onSavePickedPhoto: suspend (android.net.Uri) -> String?,
     onExtractWithGeminiVision: (String, String) -> Unit,
@@ -529,18 +750,85 @@ private fun SportsQuickEntrySheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+    var showDeleteConfirm by remember(initialBooking) { mutableStateOf(false) }
+    var focusedField by remember(initialBooking) { mutableStateOf<String?>(null) }
 
-    var rawPasteText by remember { mutableStateOf("") }
-    var attachmentPath by remember { mutableStateOf(initialBooking.attachmentPath) }
-    var sport by remember { mutableStateOf(initialBooking.sport) }
-    var date by remember { mutableStateOf(initialBooking.date) }
-    var time by remember { mutableStateOf(initialBooking.time) }
-    var name by remember { mutableStateOf(initialBooking.name) }
-    var unit by remember { mutableStateOf(initialBooking.unitDetails) }
-    var discount by remember { mutableStateOf(initialBooking.discount) }
-    var refNo by remember { mutableStateOf(initialBooking.referenceNo) }
-    var durationStr by remember { mutableStateOf(initialBooking.durationPlayed.toString()) }
-    var remarks by remember { mutableStateOf(initialBooking.remarks) }
+    var rawPasteText by remember(initialBooking) { mutableStateOf("") }
+    var attachmentPath by remember(initialBooking) { mutableStateOf(initialBooking.attachmentPath) }
+    var sport by remember(initialBooking) { mutableStateOf(OpsSuggestionEngine.toUpperCaps(initialBooking.sport)) }
+    var date by remember(initialBooking) { mutableStateOf(OpsDateTime.formatForDisplay(initialBooking.date)) }
+    var time by remember(initialBooking) {
+        mutableStateOf(OpsSuggestionEngine.toUpperCaps(OpsDateTime.formatTimeAmPm(initialBooking.time)))
+    }
+    var name by remember(initialBooking) { mutableStateOf(OpsSuggestionEngine.toUpperCaps(initialBooking.name)) }
+    var unit by remember(initialBooking) { mutableStateOf(OpsSuggestionEngine.toUpperCaps(initialBooking.unitDetails)) }
+    var discount by remember(initialBooking) { mutableStateOf(OpsSuggestionEngine.toUpperCaps(initialBooking.discount)) }
+    var refNo by remember(initialBooking) { mutableStateOf(OpsSuggestionEngine.toUpperCaps(initialBooking.referenceNo)) }
+    var durationStr by remember(initialBooking) {
+        mutableStateOf(
+            if (initialBooking.durationPlayed > 0.0) initialBooking.durationPlayed.toString() else ""
+        )
+    }
+    var remarks by remember(initialBooking) { mutableStateOf(OpsSuggestionEngine.toUpperCaps(initialBooking.remarks)) }
+
+    val nameSuggestions by produceState<List<String>>(
+        initialValue = emptyList(),
+        canEdit,
+        focusedField,
+        name,
+        allBookings
+    ) {
+        value = if (canEdit && focusedField == "NAME") {
+            withContext(Dispatchers.Default) {
+                OpsSuggestionEngine.suggestSportsNames(name, allBookings)
+            }
+        } else emptyList()
+    }
+    val unitSuggestions by produceState<List<String>>(
+        initialValue = emptyList(),
+        canEdit,
+        focusedField,
+        unit,
+        name,
+        allBookings
+    ) {
+        value = if (canEdit && focusedField == "UNIT") {
+            withContext(Dispatchers.Default) {
+                OpsSuggestionEngine.suggestSportsUnits(unit, name, allBookings)
+            }
+        } else emptyList()
+    }
+    val discountSuggestions by produceState<List<String>>(
+        initialValue = emptyList(),
+        canEdit,
+        focusedField,
+        discount,
+        allBookings
+    ) {
+        value = if (canEdit && focusedField == "DISCOUNT") {
+            withContext(Dispatchers.Default) {
+                OpsSuggestionEngine.suggestSportsDiscounts(discount, allBookings)
+            }
+        } else emptyList()
+    }
+
+    val parsedDate = remember(date) { OpsDateTime.parseFormDateToIso(date) }
+    val dateValid = date.isNotBlank() && parsedDate.isIso && !parsedDate.needsReview
+    val parsedDuration = durationStr.trim().toDoubleOrNull()
+    val durationValid = parsedDuration != null && parsedDuration > 0.0 && parsedDuration <= 24.0
+    val sportValid = sport.equals("FOOTBALL", true) || sport.equals("PADEL", true)
+    val lengthsValid = time.trim().length <= 40 &&
+        name.trim().length <= 80 &&
+        unit.trim().length <= 40 &&
+        discount.trim().length <= 30 &&
+        refNo.trim().length <= 60 &&
+        remarks.trim().length <= 240
+    val canSave = sportValid &&
+        dateValid &&
+        time.trim().isNotEmpty() &&
+        name.trim().isNotEmpty() &&
+        durationValid &&
+        lengthsValid
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -558,15 +846,15 @@ private fun SportsQuickEntrySheet(
     LaunchedEffect(aiVisionState) {
         if (aiVisionState is AiVisionUiState.Extracted) {
             val d = aiVisionState.draft
-            sport = d.sport
-            date = d.date
-            time = d.time
-            if (d.name.isNotBlank()) name = d.name
-            if (d.unitDetails.isNotBlank()) unit = d.unitDetails
-            discount = d.discount.ifBlank { "FREE" }
-            if (d.referenceNo.isNotBlank()) refNo = d.referenceNo
-            durationStr = d.durationPlayed.toString()
-            if (d.remarks.isNotBlank()) remarks = d.remarks
+            sport = OpsSuggestionEngine.toUpperCaps(d.sport)
+            date = OpsDateTime.formatForDisplay(d.date).ifBlank { d.date }
+            time = OpsSuggestionEngine.toUpperCaps(OpsDateTime.formatTimeAmPm(d.time))
+            if (d.name.isNotBlank()) name = OpsSuggestionEngine.toUpperCaps(d.name)
+            if (d.unitDetails.isNotBlank()) unit = OpsSuggestionEngine.toUpperCaps(d.unitDetails)
+            discount = OpsSuggestionEngine.toUpperCaps(d.discount)
+            if (d.referenceNo.isNotBlank()) refNo = OpsSuggestionEngine.toUpperCaps(d.referenceNo)
+            durationStr = if (d.durationPlayed > 0.0) d.durationPlayed.toString() else ""
+            if (d.remarks.isNotBlank()) remarks = OpsSuggestionEngine.toUpperCaps(d.remarks)
             if (d.attachmentPath != null) attachmentPath = d.attachmentPath
         }
     }
@@ -585,20 +873,47 @@ private fun SportsQuickEntrySheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (initialBooking.sn == 0) "Quick-Entry Text & Photo Parser" else "Edit Booking SN ${initialBooking.sn}",
+                    text = when {
+                        !canEdit -> "Booking Details • SN ${initialBooking.sn}"
+                        initialBooking.sn == 0 -> "Quick-Entry Text & Photo Parser"
+                        else -> "Edit Booking SN ${initialBooking.sn}"
+                    },
                     style = MaterialTheme.typography.titleLarge,
                     color = OpsWhite
                 )
-                if (onDelete != null) {
-                    IconButton(onClick = onDelete) {
+                if (canEdit && onDelete != null) {
+                    IconButton(
+                        onClick = { showDeleteConfirm = true },
+                        modifier = Modifier.testTag("delete_booking_button_${initialBooking.sn}")
+                    ) {
                         Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete booking", tint = OpsCrimson)
                     }
+                } else if (!canEdit) {
+                    OpsStatusPill("VIEW-ONLY", OpsAmberDeep, OpsAmber)
                 }
             }
 
-            // Offline Text Paste Parser + Photo Attachment + Optional Gemini Vision
-            Card(
-                colors = CardDefaults.cardColors(containerColor = OpsConsole),
+            if (!canEdit && !attachmentPath.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(OpsObsidian)
+                ) {
+                    AsyncImage(
+                        model = File(attachmentPath!!),
+                        contentDescription = "Attached booking photo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            if (canEdit) {
+                // Offline Text Paste Parser + Photo Attachment + Optional Gemini Vision
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = OpsConsole),
                 border = BorderStroke(1.dp, OpsBorder),
                 shape = MaterialTheme.shapes.medium
             ) {
@@ -610,7 +925,7 @@ private fun SportsQuickEntrySheet(
                         value = rawPasteText,
                         onValueChange = { rawPasteText = it },
                         label = { Text("Paste WhatsApp / SMS booking text (optional)") },
-                        placeholder = { Text("e.g. Padel 26/11/2026 19:00-20:30 Khalid M-A04-16 T-PD-2290 FREE") },
+                        placeholder = { Text("e.g. Padel ${OpsDateTime.todayDisplay()} 7:00 PM - 8:30 PM Resident Name Unit-ID") },
                         minLines = 2,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -624,15 +939,15 @@ private fun SportsQuickEntrySheet(
                         SpringOutlinedButton(
                             onClick = {
                                 val parsed = onParseTextOffline(rawPasteText, attachmentPath)
-                                sport = parsed.sport
-                                date = parsed.date
-                                time = parsed.time
-                                if (parsed.name.isNotBlank()) name = parsed.name
-                                if (parsed.unitDetails.isNotBlank()) unit = parsed.unitDetails
-                                discount = parsed.discount
-                                if (parsed.referenceNo.isNotBlank()) refNo = parsed.referenceNo
-                                durationStr = parsed.durationPlayed.toString()
-                                if (parsed.remarks.isNotBlank()) remarks = parsed.remarks
+                                sport = OpsSuggestionEngine.toUpperCaps(parsed.sport)
+                                date = OpsDateTime.formatForDisplay(parsed.date).ifBlank { parsed.date }
+                                time = OpsSuggestionEngine.toUpperCaps(OpsDateTime.formatTimeAmPm(parsed.time))
+                                if (parsed.name.isNotBlank()) name = OpsSuggestionEngine.toUpperCaps(parsed.name)
+                                if (parsed.unitDetails.isNotBlank()) unit = OpsSuggestionEngine.toUpperCaps(parsed.unitDetails)
+                                discount = OpsSuggestionEngine.toUpperCaps(parsed.discount)
+                                if (parsed.referenceNo.isNotBlank()) refNo = OpsSuggestionEngine.toUpperCaps(parsed.referenceNo)
+                                durationStr = if (parsed.durationPlayed > 0.0) parsed.durationPlayed.toString() else ""
+                                if (parsed.remarks.isNotBlank()) remarks = OpsSuggestionEngine.toUpperCaps(parsed.remarks)
                             },
                             enabled = rawPasteText.isNotBlank(),
                             border = BorderStroke(1.dp, OpsCyan.copy(alpha = 0.6f)),
@@ -640,7 +955,7 @@ private fun SportsQuickEntrySheet(
                                 .weight(1f)
                                 .testTag("parse_text_offline_button")
                         ) {
-                            Icon(Icons.Filled.TextSnippet, contentDescription = null, tint = OpsCyan, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Filled.TextSnippet, contentDescription = null, tint = OpsCyan, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Parse Offline", color = OpsCyan)
                         }
@@ -716,6 +1031,7 @@ private fun SportsQuickEntrySheet(
                         }
                     }
                 }
+                }
             }
 
             // Editable Worksheet Fields
@@ -723,7 +1039,8 @@ private fun SportsQuickEntrySheet(
                 listOf("FOOTBALL", "PADEL").forEachIndexed { idx, s ->
                     SegmentedButton(
                         selected = sport.equals(s, true),
-                        onClick = { sport = s },
+                        enabled = canEdit,
+                        onClick = { if (canEdit) sport = s },
                         shape = SegmentedButtonDefaults.itemShape(idx, 2),
                         colors = SegmentedButtonDefaults.colors(
                             activeContainerColor = OpsAmberDeep,
@@ -737,57 +1054,224 @@ private fun SportsQuickEntrySheet(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = date, onValueChange = { date = it }, label = { Text("DATE") }, singleLine = true, modifier = Modifier.weight(1f))
-                OutlinedTextField(value = time, onValueChange = { time = it }, label = { Text("TIME") }, singleLine = true, modifier = Modifier.weight(1f))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = date,
+                    onValueChange = { if (canEdit) date = it },
+                    readOnly = !canEdit,
+                    label = { Text("DATE (dd/MM/yyyy)") },
+                    isError = canEdit && date.isNotBlank() && !dateValid,
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = time,
+                    onValueChange = { if (canEdit) time = OpsSuggestionEngine.toUpperCaps(it) },
+                    readOnly = !canEdit,
+                    label = { Text("TIME (e.g. 06:00 PM - 07:00 PM)") },
+                    isError = canEdit && time.trim().length > 40,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (canEdit) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = parsedDate.value == OpsDateTime.todayIso(),
+                        onClick = { date = OpsDateTime.todayDisplay() },
+                        label = { Text("USE TODAY") }
+                    )
+                    listOf("FREE", "PAID").forEach { tag ->
+                        FilterChip(
+                            selected = discount.equals(tag, true),
+                            onClick = { discount = tag },
+                            label = { Text(tag) }
+                        )
+                    }
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("NAME") }, singleLine = true, modifier = Modifier.weight(1f))
-                OutlinedTextField(value = unit, onValueChange = { unit = it }, label = { Text("UNIT DETAILS") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { if (canEdit) name = OpsSuggestionEngine.toUpperCaps(it) },
+                    readOnly = !canEdit,
+                    label = { Text("NAME (required)") },
+                    isError = canEdit && name.trim().length > 80,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { if (canEdit && it.isFocused) focusedField = "NAME" }
+                )
+                OutlinedTextField(
+                    value = unit,
+                    onValueChange = { if (canEdit) unit = OpsSuggestionEngine.toUpperCaps(it) },
+                    readOnly = !canEdit,
+                    label = { Text("UNIT DETAILS") },
+                    isError = canEdit && unit.trim().length > 40,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { if (canEdit && it.isFocused) focusedField = "UNIT" }
+                )
+            }
+            if (canEdit && focusedField == "NAME") {
+                OpsSuggestionBar(
+                    suggestions = nameSuggestions,
+                    label = "Player Name Suggestions",
+                    onSelect = { selected ->
+                        name = selected
+                        if (unit.isBlank()) {
+                            OpsSuggestionEngine.suggestSportsUnits("", selected, allBookings, 1)
+                                .firstOrNull()?.let { unit = it }
+                        }
+                    },
+                    testTagPrefix = "sports_name_suggestion"
+                )
+            } else if (canEdit && focusedField == "UNIT") {
+                OpsSuggestionBar(
+                    suggestions = unitSuggestions,
+                    label = "Unit Suggestions",
+                    onSelect = { unit = it },
+                    testTagPrefix = "sports_unit_suggestion"
+                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = discount, onValueChange = { discount = it }, label = { Text("DISCOUNT") }, singleLine = true, modifier = Modifier.weight(1f))
-                OutlinedTextField(value = refNo, onValueChange = { refNo = it }, label = { Text("REFERENCE NO") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(
+                    value = discount,
+                    onValueChange = { if (canEdit) discount = OpsSuggestionEngine.toUpperCaps(it) },
+                    readOnly = !canEdit,
+                    label = { Text("DISCOUNT") },
+                    isError = canEdit && discount.trim().length > 30,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { if (canEdit && it.isFocused) focusedField = "DISCOUNT" }
+                )
+                OutlinedTextField(
+                    value = refNo,
+                    onValueChange = { if (canEdit) refNo = OpsSuggestionEngine.toUpperCaps(it) },
+                    readOnly = !canEdit,
+                    label = { Text("REFERENCE NO") },
+                    isError = canEdit && refNo.trim().length > 60,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { if (canEdit && it.isFocused) focusedField = "REF" }
+                )
                 OutlinedTextField(
                     value = durationStr,
-                    onValueChange = { durationStr = it },
+                    onValueChange = { if (canEdit) durationStr = it },
+                    readOnly = !canEdit,
                     label = { Text("HRS") },
+                    isError = canEdit && durationStr.isNotBlank() && !durationValid,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.weight(0.75f)
                 )
             }
-            OutlinedTextField(value = remarks, onValueChange = { remarks = it }, label = { Text("REMARKS") }, modifier = Modifier.fillMaxWidth())
+            if (canEdit && focusedField == "DISCOUNT") {
+                OpsSuggestionBar(
+                    suggestions = discountSuggestions,
+                    label = "Discount Suggestions",
+                    onSelect = { discount = it },
+                    testTagPrefix = "sports_discount_suggestion"
+                )
+            }
+            OutlinedTextField(
+                value = remarks,
+                onValueChange = { if (canEdit) remarks = OpsSuggestionEngine.toUpperCaps(it) },
+                readOnly = !canEdit,
+                label = { Text("REMARKS") },
+                isError = canEdit && remarks.trim().length > 240,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { if (canEdit && it.isFocused) focusedField = "REMARKS" }
+            )
+
+            if (canEdit && !canSave) {
+                val hint = when {
+                    !sportValid -> "Select FOOTBALL or PADEL."
+                    !dateValid -> "Enter a valid booking date (dd/MM/yyyy or yyyy-MM-dd)."
+                    time.trim().isEmpty() -> "Enter booking time."
+                    name.trim().isEmpty() -> "Enter player name."
+                    !durationValid -> "Enter duration in hours (0.5 to 24.0)."
+                    !lengthsValid -> "One or more fields exceed the maximum allowed length."
+                    else -> ""
+                }
+                if (hint.isNotEmpty()) {
+                    Text(hint, style = MaterialTheme.typography.bodySmall, color = OpsAmber)
+                }
+            }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SpringOutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Cancel", color = OpsSteel) }
-                SpringButton(
-                    onClick = {
-                        onSave(
-                            initialBooking.copy(
-                                sport = sport.uppercase(Locale.ROOT),
-                                date = date.trim(),
-                                time = time.trim(),
-                                name = name.trim(),
-                                unitDetails = unit.trim(),
-                                discount = discount.trim().ifBlank { "FREE" },
-                                referenceNo = refNo.trim(),
-                                durationPlayed = durationStr.toDoubleOrNull() ?: 1.0,
-                                remarks = remarks.trim(),
-                                attachmentPath = attachmentPath
+                SpringOutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                    Text(if (canEdit) "Cancel" else "Close", color = OpsSteel)
+                }
+                if (canEdit) {
+                    SpringButton(
+                        onClick = {
+                            onSave(
+                                initialBooking.copy(
+                                    sport = sport.uppercase(Locale.ROOT),
+                                    date = parsedDate.value,
+                                    time = OpsDateTime.formatTimeAmPm(time.trim()).ifBlank { time.trim() },
+                                    name = name.trim(),
+                                    unitDetails = unit.trim(),
+                                    discount = discount.trim(),
+                                    referenceNo = refNo.trim(),
+                                    durationPlayed = parsedDuration ?: 0.0,
+                                    remarks = remarks.trim(),
+                                    attachmentPath = attachmentPath,
+                                    dateNeedsReview = false,
+                                    needsReview = false
+                                )
                             )
-                        )
-                    },
-                    enabled = name.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = OpsAmber, contentColor = OpsObsidian),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("save_sports_booking_button")
-                ) {
-                    Text("Save Booking", fontWeight = FontWeight.Bold)
+                        },
+                        enabled = canSave,
+                        colors = ButtonDefaults.buttonColors(containerColor = OpsAmber, contentColor = OpsObsidian),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("save_sports_booking_button")
+                    ) {
+                        Text("Save Booking", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
             Spacer(Modifier.height(24.dp))
         }
+    }
+
+    if (showDeleteConfirm && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = OpsSlate,
+            titleContentColor = OpsWhite,
+            textContentColor = OpsSteel,
+            title = { Text("Delete Booking?") },
+            text = { Text("Soft-delete SN ${initialBooking.sn} (${initialBooking.sport} • ${initialBooking.name})? You can undo right after.") },
+            confirmButton = {
+                SpringButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = OpsCrimson, contentColor = OpsWhite),
+                    modifier = Modifier.testTag("confirm_delete_booking_button")
+                ) {
+                    Text("Delete", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Cancel", color = OpsSteel)
+                }
+            }
+        )
     }
 }

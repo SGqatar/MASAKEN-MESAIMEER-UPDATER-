@@ -16,7 +16,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
@@ -30,17 +30,137 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.LocalReducedMotion
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+private val pressScaleSpringSpec = spring<Float>(
+    dampingRatio = Spring.DampingRatioMediumBouncy,
+    stiffness = Spring.StiffnessMedium
+)
+
+private class SpringPressScaleNode(
+    var interactionSource: MutableInteractionSource,
+    var pressedScale: Float
+) : Modifier.Node(), LayoutModifierNode, CompositionLocalConsumerModifierNode {
+    private var scaleAnim: Animatable<Float, *>? = null
+    private var currentScale by mutableFloatStateOf(1f)
+    private var collectJob: Job? = null
+    private var animJob: Job? = null
+
+    override fun onAttach() {
+        startCollecting()
+    }
+
+    override fun onDetach() {
+        collectJob?.cancel()
+        collectJob = null
+        animJob?.cancel()
+        animJob = null
+    }
+
+    fun update(interactionSource: MutableInteractionSource, pressedScale: Float) {
+        this.pressedScale = pressedScale
+        if (this.interactionSource != interactionSource) {
+            this.interactionSource = interactionSource
+            if (isAttached) {
+                startCollecting()
+            }
+        }
+    }
+
+    private fun startCollecting() {
+        collectJob?.cancel()
+        collectJob = coroutineScope.launch {
+            var activePresses = 0
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        activePresses += 1
+                        if (activePresses == 1) {
+                            animateToTarget(pressedScale)
+                        }
+                    }
+                    is PressInteraction.Release,
+                    is PressInteraction.Cancel -> {
+                        activePresses = (activePresses - 1).coerceAtLeast(0)
+                        if (activePresses == 0) {
+                            animateToTarget(1f)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun animateToTarget(target: Float) {
+        val reducedMotion = currentValueOf(LocalReducedMotion)
+        if (reducedMotion) {
+            animJob?.cancel()
+            currentScale = 1f
+            return
+        }
+        val anim = scaleAnim ?: Animatable(1f).also { scaleAnim = it }
+        animJob?.cancel()
+        animJob = coroutineScope.launch {
+            anim.animateTo(targetValue = target, animationSpec = pressScaleSpringSpec) {
+                currentScale = value
+            }
+        }
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            val scale = currentScale
+            if (scale == 1f) {
+                placeable.place(0, 0)
+            } else {
+                placeable.placeWithLayer(0, 0) {
+                    scaleX = scale
+                    scaleY = scale
+                }
+            }
+        }
+    }
+}
+
+private data class SpringPressScaleElement(
+    val interactionSource: MutableInteractionSource,
+    val pressedScale: Float
+) : ModifierNodeElement<SpringPressScaleNode>() {
+    override fun create(): SpringPressScaleNode =
+        SpringPressScaleNode(interactionSource, pressedScale)
+
+    override fun update(node: SpringPressScaleNode) {
+        node.update(interactionSource, pressedScale)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "springPressScale"
+        properties["pressedScale"] = pressedScale
+    }
+}
 
 /**
  * Applies a responsive spring-physics scale effect on button/card presses,
@@ -49,26 +169,7 @@ import kotlinx.coroutines.launch
 fun Modifier.springPressScale(
     interactionSource: MutableInteractionSource,
     pressedScale: Float = 0.94f
-): Modifier = composed {
-    val reducedMotion = LocalReducedMotion.current
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && !reducedMotion) pressedScale else 1f,
-        animationSpec = if (reducedMotion) {
-            snap()
-        } else {
-            spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMedium
-            )
-        },
-        label = "springPressScale"
-    )
-    this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
-    }
-}
+): Modifier = this then SpringPressScaleElement(interactionSource, pressedScale)
 
 @Composable
 fun SpringButton(
@@ -98,6 +199,7 @@ fun SpringOutlinedButton(
     enabled: Boolean = true,
     border: BorderStroke? = ButtonDefaults.outlinedButtonBorder(enabled),
     colors: ButtonColors = ButtonDefaults.outlinedButtonColors(),
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
     content: @Composable RowScope.() -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -106,6 +208,7 @@ fun SpringOutlinedButton(
         enabled = enabled,
         border = border,
         colors = colors,
+        contentPadding = contentPadding,
         interactionSource = interactionSource,
         modifier = modifier.springPressScale(interactionSource, pressedScale = 0.95f),
         content = content
@@ -134,8 +237,9 @@ fun SpringFloatingActionButton(
 }
 
 /**
- * Smooth spring-physics list item entry + LazyColumn placement animation.
- * Honors system reduced-motion settings by snapping immediately when enabled.
+ * Smooth placement-only animation container for LazyColumn rows.
+ * Avoids per-row Animatable + LaunchedEffect churn during fast scrolling while keeping
+ * snappy reordering/insertion animations when reduced motion is off.
  */
 @Composable
 fun LazyItemScope.SpringListItemContainer(
@@ -145,57 +249,20 @@ fun LazyItemScope.SpringListItemContainer(
     content: @Composable () -> Unit
 ) {
     val reducedMotion = LocalReducedMotion.current
-    val alphaAnim = remember(itemKey, reducedMotion) {
-        Animatable(if (reducedMotion) 1f else 0f)
-    }
-    val offsetYAnim = remember(itemKey, reducedMotion) {
-        Animatable(if (reducedMotion) 0f else 28f)
-    }
-    val scaleAnim = remember(itemKey, reducedMotion) {
-        Animatable(if (reducedMotion) 1f else 0.97f)
-    }
-
-    LaunchedEffect(itemKey, reducedMotion) {
-        if (reducedMotion) {
-            alphaAnim.snapTo(1f)
-            offsetYAnim.snapTo(0f)
-            scaleAnim.snapTo(1f)
-        } else {
-            val staggerMs = if (index < 6) index * 24L else 0L
-            if (staggerMs > 0) delay(staggerMs)
-            val springSpec = spring<Float>(
-                dampingRatio = Spring.DampingRatioLowBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            )
-            launch { alphaAnim.animateTo(1f, tween(180)) }
-            launch { offsetYAnim.animateTo(0f, springSpec) }
-            launch { scaleAnim.animateTo(1f, springSpec) }
-        }
-    }
-
     val placementModifier = if (reducedMotion) {
-        Modifier
+        modifier
     } else {
-        Modifier.animateItem(
-            fadeInSpec = tween(180),
+        modifier.animateItem(
+            fadeInSpec = null,
             placementSpec = spring(
-                dampingRatio = Spring.DampingRatioLowBouncy,
+                dampingRatio = Spring.DampingRatioNoBouncy,
                 stiffness = Spring.StiffnessMediumLow
             ),
-            fadeOutSpec = tween(150)
+            fadeOutSpec = null
         )
     }
 
-    Box(
-        modifier = modifier
-            .then(placementModifier)
-            .graphicsLayer {
-                alpha = alphaAnim.value
-                translationY = offsetYAnim.value
-                scaleX = scaleAnim.value
-                scaleY = scaleAnim.value
-            }
-    ) {
+    Box(modifier = placementModifier) {
         content()
     }
 }

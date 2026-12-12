@@ -6,7 +6,9 @@ import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
+import com.example.data.sync.LocalFolderArchiveManager
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.content
@@ -24,34 +26,57 @@ private const val TAG = "InspectionAiService"
 data class InspectionPhotoDraft(
     val id: String,
     val photoPath: String,
-    val area: String = "General Corridor",
+    val area: String = "",
     val finding: String = "",
-    val severity: String = "Pass", // "Pass" | "Minor" | "Urgent"
-    val actionRequired: String = ""
+    val severity: String = "", // "Pass" | "Minor" | "Urgent" | "" (needs review)
+    val actionRequired: String = "",
+    val needsReview: Boolean = false
 )
 
 class InspectionAiService(private val context: Context) {
 
-    private val inspectionSchema = Schema.obj(
-        properties = mapOf(
-            "area" to Schema.string(description = "Building area or zone shown e.g. Lobby, Electrical Room, Roof, Basement, Staircase, Corridor, Facade, Pump Room"),
-            "finding" to Schema.string(description = "Concise factual facility inspection observation of condition or defect"),
-            "severity" to Schema.enumeration(
-                values = listOf("Pass", "Minor", "Urgent"),
-                description = "Severity classification"
-            ),
-            "actionRequired" to Schema.string(description = "Recommended corrective or preventive maintenance action, or No action needed")
-        )
-    )
+    companion object {
+        fun normalizeAiSeverity(raw: String): String {
+            val clean = raw.trim()
+            return when {
+                clean.equals("Urgent", true) -> "Urgent"
+                clean.equals("Minor", true) -> "Minor"
+                clean.equals("Pass", true) -> "Pass"
+                else -> ""
+            }
+        }
+    }
 
-    private val model by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+    private val inspectionSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "area" to Schema.string(description = "Building area or zone shown e.g. Lobby, Electrical Room, Roof, Basement, Staircase, Corridor, Facade, Pump Room"),
+                "finding" to Schema.string(description = "Concise factual facility inspection observation of condition or defect"),
+                "severity" to Schema.enumeration(
+                    values = listOf("Pass", "Minor", "Urgent"),
+                    description = "Severity classification"
+                ),
+                "actionRequired" to Schema.string(description = "Recommended corrective or preventive maintenance action, or empty if none needed")
+            )
+        )
+    }
+
+    @Volatile
+    private var cachedModelPair: Pair<String, GenerativeModel>? = null
+
+    private fun currentModel(): GenerativeModel {
+        val modelName = AiModelConfig.currentModelName()
+        val existing = cachedModelPair
+        if (existing != null && existing.first == modelName) return existing.second
+        val created = Firebase.ai.generativeModel(
+            modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = inspectionSchema
             }
         )
+        cachedModelPair = modelName to created
+        return created
     }
 
     private fun isOnline(): Boolean {
@@ -74,27 +99,33 @@ class InspectionAiService(private val context: Context) {
         try {
             val analyzed = drafts.mapIndexed { idx, draft ->
                 val file = File(draft.photoPath)
-                if (!file.exists()) {
-                    draft
+                if (!LocalFolderArchiveManager.isWithinAppStorage(context, file) || !file.exists() || !file.isFile) {
+                    draft.copy(needsReview = true)
                 } else {
-                    val bitmap = BitmapFactory.decodeFile(file.absolutePath)
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = LocalFolderArchiveManager.calculateInSampleSize(bounds.outWidth, bounds.outHeight, 1024)
+                    }
+                    val bitmap = BitmapFactory.decodeFile(file.absolutePath, opts)
                     if (bitmap == null) {
-                        draft
+                        draft.copy(needsReview = true)
                     } else {
                         val scaled = scaleDownIfNeeded(bitmap, 1024)
                         try {
                             val prompt = buildString {
-                                appendLine("Analyze photo #${idx + 1} for a building inspection report at Masaken Mesaimeer, Building: ${buildingName.ifBlank { "Property Building" }}.")
-                                appendLine("Identify the specific building area/zone, concise inspection finding, severity (Pass, Minor, Urgent), and action required.")
-                                if (draft.area.isNotBlank() && draft.area != "General Corridor") {
+                                appendLine("Analyze photo #${idx + 1} for a building inspection report at Masaken Mesaimeer, Building: ${buildingName.ifBlank { "Unspecified Building" }}.")
+                                appendLine("Identify the specific building area/zone, concise inspection finding, severity (Pass, Minor, Urgent), and action required. Leave empty if unclear.")
+                                if (draft.area.isNotBlank()) {
                                     appendLine("Current area label: ${draft.area}")
                                 }
                                 if (operatorHint.isNotBlank()) {
                                     appendLine("Inspector context: $operatorHint")
                                 }
                             }
+                            val activeModel = currentModel()
                             val response = withTimeout(60_000L) {
-                                model.generateContent(
+                                activeModel.generateContent(
                                     content {
                                         image(scaled)
                                         text(prompt)
@@ -103,18 +134,16 @@ class InspectionAiService(private val context: Context) {
                             }
                             val text = response.text ?: throw IllegalStateException("AI returned an empty inspection response.")
                             val json = JSONObject(text)
-                            val severity = json.optString("severity", draft.severity).let {
-                                when {
-                                    it.equals("Urgent", true) -> "Urgent"
-                                    it.equals("Minor", true) -> "Minor"
-                                    else -> "Pass"
-                                }
-                            }
+                            val severity = normalizeAiSeverity(json.optString("severity", draft.severity))
+                            val extractedArea = json.optString("area", draft.area).trim()
+                            val extractedFinding = json.optString("finding", draft.finding).trim()
+                            val extractedAction = json.optString("actionRequired", draft.actionRequired).trim()
                             draft.copy(
-                                area = json.optString("area", draft.area).ifBlank { draft.area },
-                                finding = json.optString("finding", draft.finding).ifBlank { "Visual check completed" },
-                                severity = severity,
-                                actionRequired = json.optString("actionRequired", draft.actionRequired).ifBlank { "None" }
+                                area = extractedArea,
+                                finding = extractedFinding,
+                                severity = severity.ifBlank { draft.severity },
+                                actionRequired = extractedAction,
+                                needsReview = extractedArea.isBlank() || extractedFinding.isBlank() || severity.isBlank()
                             )
                         } finally {
                             if (scaled !== bitmap) bitmap.recycle()

@@ -1,79 +1,54 @@
 package com.example.data.db
 
+import com.example.data.OpsDateTime
 import com.example.data.sync.TestRecordFilter
-import java.util.Calendar
-import java.util.TimeZone
 
 object SeedDataProvider {
+    // Fixed baseline timestamp (2024-12-01T00:00:00Z) so any real cloud-synced record or user edit
+    // naturally wins LWW conflict resolution on fresh installs and hydrates as SYNCED immediately.
+    const val BASELINE_SEED_MILLIS: Long = 1_733_011_200_000L
 
     fun buildKeyRegisterSeed(): List<KeyRegisterEntity> =
-        TestRecordFilter.filterKeyRecords(KeyRegisterBacklogSeed.buildKeyRegisterBacklog())
+        TestRecordFilter.filterKeyRecords(KeyRegisterBacklogSeed.buildKeyRegisterBacklog()).map {
+            it.copy(
+                createdAtMillis = BASELINE_SEED_MILLIS,
+                updatedAtMillis = BASELINE_SEED_MILLIS
+            )
+        }
 
     fun buildVisitorDaysSeed(): List<VisitorDayEntity> =
-        VisitorsMaintenanceBacklogSeed.buildVisitorDays2026Backlog()
+        VisitorsMaintenanceBacklogSeed.buildVisitorDays2026Backlog().map {
+            it.copy(
+                createdAtMillis = BASELINE_SEED_MILLIS,
+                updatedAtMillis = BASELINE_SEED_MILLIS
+            )
+        }
 
     fun buildMaintenanceSeed(): List<MaintenanceRequestEntity> =
-        VisitorsMaintenanceBacklogSeed.buildMaintenanceBacklog()
+        VisitorsMaintenanceBacklogSeed.buildMaintenanceBacklog().map {
+            it.copy(
+                createdAtMillis = BASELINE_SEED_MILLIS,
+                updatedAtMillis = BASELINE_SEED_MILLIS
+            )
+        }
 
-    /**
-     * Nov 1–26, 2026 verified baseline (140 entries: SN 1..144, skipping 9, 17, 42, 48):
-     * - 82 Football + 58 Padel, all marked FREE
-     * - Includes confirmed Nov 26, 2026 entries (SN 140..144)
-     */
     fun buildSportsBookingsSeed(): List<SportsBookingEntity> =
-        SportsBacklogSeed.buildNovember2026Backlog()
+        SportsBacklogSeed.buildNovember2026Backlog().map {
+            it.copy(
+                createdAtMillis = BASELINE_SEED_MILLIS,
+                updatedAtMillis = BASELINE_SEED_MILLIS
+            )
+        }
 
     fun buildInitialRemindersSeed(keys: List<KeyRegisterEntity>): List<OpsReminderEntity> {
-        val tz = TimeZone.getTimeZone("Asia/Qatar")
-        val now = System.currentTimeMillis()
+        val daily0740 = OpsDateTime.nextDailyAt(7, 40)
+        val daily1530 = OpsDateTime.nextDailyAt(15, 30)
+        val satAudit = OpsDateTime.nextWeeklySaturday(9, 0)
+        val weeklySat = OpsDateTime.nextWeeklySaturday(16, 0)
+        val monthlyFirstDay = OpsDateTime.nextFirstOfMonth(9, 0)
+        val nextDayKeyTime = OpsDateTime.nextDayAt(9, 0)
 
-        fun nextDailyAt(hour: Int, minute: Int): Long = Calendar.getInstance(tz).apply {
-            set(Calendar.HOUR_OF_DAY, hour)
-            set(Calendar.MINUTE, minute)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= now) {
-                add(Calendar.DAY_OF_YEAR, 1)
-            }
-        }.timeInMillis
-
-        val daily0740 = nextDailyAt(7, 40)
-        val daily1530 = nextDailyAt(15, 30)
-
-        val satAudit = Calendar.getInstance(tz).apply {
-            set(2026, Calendar.NOVEMBER, 28, 9, 0, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-
-        val weeklySat = Calendar.getInstance(tz).apply {
-            set(Calendar.HOUR_OF_DAY, 16)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            while (get(Calendar.DAY_OF_WEEK) != Calendar.SATURDAY || timeInMillis <= now) {
-                add(Calendar.DAY_OF_YEAR, 1)
-            }
-        }.timeInMillis
-
-        val monthlyFirstDay = Calendar.getInstance(tz).apply {
-            set(Calendar.DAY_OF_MONTH, 1)
-            set(Calendar.HOUR_OF_DAY, 9)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= now) {
-                add(Calendar.MONTH, 1)
-                set(Calendar.DAY_OF_MONTH, 1)
-            }
-        }.timeInMillis
-
-        val nextDayKeyTime = Calendar.getInstance(tz).apply {
-            add(Calendar.DAY_OF_YEAR, 1)
-            set(Calendar.HOUR_OF_DAY, 9)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+        val unreturnedCount = keys.count { it.isUnreturnedAlert }
 
         val reminders = mutableListOf(
             OpsReminderEntity(
@@ -89,15 +64,15 @@ object SeedDataProvider {
                 id = "daily_1530",
                 type = ReminderType.DAILY_1530,
                 title = "03:30 PM Daily Shift Briefing",
-                message = "Review 2 Nov unreturned keys (M-A04-16, M-F30-18) + SI 1283 backlog, follow up 4 Move-In T-codes with Mr. Shajith, and summarize PM Visitors & Sports.",
+                message = "Review $unreturnedCount unreturned key(s) and summarize PM Visitors & Sports.",
                 scheduledAtMillis = daily1530,
                 isDone = false
             ),
             OpsReminderEntity(
-                id = "sat_audit_2026_11_28",
+                id = "sat_audit_weekly_0900",
                 type = ReminderType.SAT_AUDIT_0900,
-                title = "Sat Nov 28, 09:00 AM — T-Code & Unreturned Key Audit",
-                message = "Verify 4 Move-In T-codes with Mr. Shajith (SI 1638, 1639, 1644, 1645) and recover Nov unreturned keys (M-A04-16, M-F30-18) + SI 1283 backlog.",
+                title = "Saturday 09:00 AM — Unreturned Key Audit",
+                message = "Weekly Saturday audit: follow up all unreturned keys in the register.",
                 scheduledAtMillis = satAudit,
                 isDone = false
             ),
@@ -113,25 +88,42 @@ object SeedDataProvider {
                 id = "monthly_report_eom",
                 type = ReminderType.MONTHLY_REPORT_EOM,
                 title = "1st-of-Month Keys, Visitors & Sports Reports",
-                message = "1st day of the month: compile monthly Key Register, PM Visitors Jan–Dec, and Padel/Football XLSX bundle and send via Gmail/Mail.",
+                message = "1st day of the month: compile monthly Key Register, PM Visitors, and Padel/Football XLSX bundle and dispatch.",
                 scheduledAtMillis = monthlyFirstDay,
                 isDone = false
             )
         )
 
+        reminders.add(
+            OpsReminderEntity(
+                id = "open_check_a4_16_israel",
+                type = ReminderType.KEY_NEXT_DAY,
+                title = "Open Check — Verify A4-16 Key with Israel",
+                message = "Follow up with Israel regarding the 1 key for M-A04-16 issued by Charles at 16:36 on 25/11/2026.",
+                scheduledAtMillis = nextDayKeyTime,
+                isDone = false
+            )
+        )
+
         keys.filter { it.isUnreturnedAlert }.forEach { key ->
+            val displayOut = OpsDateTime.formatForDisplay(key.dateOut)
             reminders.add(
                 OpsReminderEntity(
                     id = "key_next_day_${key.si}",
                     type = ReminderType.KEY_NEXT_DAY,
                     title = "Verify Key Return — SI ${key.si} (${key.flatUnitLocation})",
-                    message = "${key.status} • Issued to ${key.issuedTo} on ${key.dateOut} (${key.timeOut})",
+                    message = "${key.status} • Issued to ${key.issuedTo} on $displayOut (${key.timeOut})",
                     relatedKeySi = key.si,
                     scheduledAtMillis = nextDayKeyTime,
                     isDone = false
                 )
             )
         }
-        return reminders
+        return reminders.map {
+            it.copy(
+                createdAtMillis = BASELINE_SEED_MILLIS,
+                updatedAtMillis = BASELINE_SEED_MILLIS
+            )
+        }
     }
 }

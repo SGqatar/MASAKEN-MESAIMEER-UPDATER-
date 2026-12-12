@@ -94,15 +94,15 @@ import java.util.Locale
 fun LivePulseBeacon(
     color: Color,
     size: Dp = 10.dp,
+    animate: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = LocalReducedMotion.current
-    if (reducedMotion) {
+    if (reducedMotion || !animate) {
         Box(
             modifier = modifier
                 .size(size)
-                .clip(CircleShape)
-                .background(color)
+                .background(color, CircleShape)
         )
         return
     }
@@ -132,15 +132,17 @@ fun LivePulseBeacon(
         Box(
             modifier = Modifier
                 .size(size)
-                .scale(haloScale)
-                .clip(CircleShape)
-                .background(color.copy(alpha = haloAlpha))
+                .graphicsLayer {
+                    scaleX = haloScale
+                    scaleY = haloScale
+                    alpha = haloAlpha
+                }
+                .background(color, CircleShape)
         )
         Box(
             modifier = Modifier
                 .size(size)
-                .clip(CircleShape)
-                .background(color)
+                .background(color, CircleShape)
         )
     }
 }
@@ -152,25 +154,24 @@ fun StaggeredMotionReveal(
     content: @Composable () -> Unit
 ) {
     val reducedMotion = LocalReducedMotion.current
-    var visible by remember { mutableStateOf(reducedMotion || delayMillis == 0) }
-    LaunchedEffect(delayMillis, reducedMotion) {
-        if (!visible) {
-            delay(delayMillis.toLong())
-            visible = true
+    if (reducedMotion || delayMillis <= 0) {
+        Box(modifier = modifier) {
+            content()
         }
+        return
     }
-    AnimatedVisibility(
-        visible = visible,
-        enter = if (reducedMotion) fadeIn(snap()) else {
-            fadeIn(tween(220)) + slideInVertically(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioLowBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                ),
-                initialOffsetY = { it / 6 }
-            ) + scaleIn(initialScale = 0.96f, animationSpec = tween(220))
-        },
-        modifier = modifier
+    val alphaAnim = remember { androidx.compose.animation.core.Animatable(0.92f) }
+    val offsetAnim = remember { androidx.compose.animation.core.Animatable(8f) }
+    LaunchedEffect(delayMillis) {
+        delay(delayMillis.toLong())
+        alphaAnim.animateTo(1f, tween(180))
+        offsetAnim.snapTo(0f)
+    }
+    Box(
+        modifier = modifier.graphicsLayer {
+            alpha = alphaAnim.value
+            translationY = offsetAnim.value * (1f - alphaAnim.value)
+        }
     ) {
         content()
     }
@@ -184,16 +185,21 @@ fun AnimatedIntCounter(
     style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.displaySmall
 ) {
     val reducedMotion = LocalReducedMotion.current
-    val animated by animateIntAsState(
-        targetValue = targetValue,
-        animationSpec = if (reducedMotion) snap() else spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "intCounter"
-    )
+    val textValue = if (reducedMotion) {
+        targetValue.toString()
+    } else {
+        val animated by animateIntAsState(
+            targetValue = targetValue,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "intCounter"
+        )
+        animated.toString()
+    }
     Text(
-        text = animated.toString(),
+        text = textValue,
         modifier = modifier,
         color = color,
         style = style.copy(fontFamily = OpsTabularFontFamily)
@@ -209,16 +215,21 @@ fun AnimatedDecimalCounter(
     style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleLarge
 ) {
     val reducedMotion = LocalReducedMotion.current
-    val animated by animateFloatAsState(
-        targetValue = targetValue.toFloat(),
-        animationSpec = if (reducedMotion) snap() else spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "decimalCounter"
-    )
+    val displayFloat = if (reducedMotion) {
+        targetValue.toFloat()
+    } else {
+        val animated by animateFloatAsState(
+            targetValue = targetValue.toFloat(),
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "decimalCounter"
+        )
+        animated
+    }
     Text(
-        text = String.format(Locale.US, "%.1f%s", animated, suffix),
+        text = String.format(Locale.US, "%.1f%s", displayFloat, suffix),
         modifier = modifier,
         color = color,
         style = style.copy(fontFamily = OpsTabularFontFamily)
@@ -237,24 +248,11 @@ fun OpsMetricCard(
     modifier: Modifier = Modifier,
     pulseWhenPositive: Boolean = false
 ) {
-    val reducedMotion = LocalReducedMotion.current
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && !reducedMotion) 0.96f else 1f,
-        animationSpec = if (reducedMotion) snap() else spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "metricCardScale"
-    )
 
     Card(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .springPressScale(interactionSource, pressedScale = 0.96f)
             .testTag(testTag)
             .minimumInteractiveComponentSize()
             .clickable(
@@ -328,26 +326,14 @@ fun OpsQuickActionPill(
     accentColor: Color,
     testTag: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compactStacked: Boolean = false
 ) {
-    val reducedMotion = LocalReducedMotion.current
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed && !reducedMotion) 0.93f else 1f,
-        animationSpec = if (reducedMotion) snap() else spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "quickActionScale"
-    )
 
     Surface(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .springPressScale(interactionSource, pressedScale = 0.93f)
             .minimumInteractiveComponentSize()
             .testTag(testTag)
             .clip(RoundedCornerShape(14.dp))
@@ -361,23 +347,49 @@ fun OpsQuickActionPill(
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f))
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accentColor,
-                modifier = Modifier.size(17.dp)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = OpsWhite,
-                maxLines = 1
-            )
+        if (compactStacked) {
+            Column(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = OpsWhite,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(17.dp)
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = OpsWhite,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -402,6 +414,7 @@ fun OpsStatusPill(
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -417,6 +430,7 @@ fun OpsAlertBanner(
     onSnoozeClick: () -> Unit,
     onDoneClick: () -> Unit,
     onPreviewNotifyClick: () -> Unit,
+    canEditRecords: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = LocalReducedMotion.current
@@ -489,32 +503,34 @@ fun OpsAlertBanner(
                     ) {
                         Text(actionLabel, color = accentColor, style = MaterialTheme.typography.labelLarge)
                     }
-                    TextButton(
-                        onClick = onSnoozeClick,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("banner_snooze_${reminder.id}")
-                    ) {
-                        Icon(Icons.Filled.Snooze, contentDescription = "Snooze 30 minutes", tint = OpsSteel, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("30m", color = OpsSteel)
-                    }
-                    TextButton(
-                        onClick = onPreviewNotifyClick,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("banner_notify_${reminder.id}")
-                    ) {
-                        Icon(Icons.Filled.NotificationsActive, contentDescription = "Send notification", tint = OpsCyan, modifier = Modifier.size(16.dp))
-                    }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(
-                        onClick = onDoneClick,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("banner_done_${reminder.id}")
-                    ) {
-                        Text("Done", color = OpsEmerald)
+                    if (canEditRecords) {
+                        TextButton(
+                            onClick = onSnoozeClick,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("banner_snooze_${reminder.id}")
+                        ) {
+                            Icon(Icons.Filled.Snooze, contentDescription = "Snooze 30 minutes", tint = OpsSteel, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("30m", color = OpsSteel)
+                        }
+                        TextButton(
+                            onClick = onPreviewNotifyClick,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("banner_notify_${reminder.id}")
+                        ) {
+                            Icon(Icons.Filled.NotificationsActive, contentDescription = "Send notification", tint = OpsCyan, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(
+                            onClick = onDoneClick,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("banner_done_${reminder.id}")
+                        ) {
+                            Text("Done", color = OpsEmerald)
+                        }
                     }
                 }
             }
@@ -529,11 +545,12 @@ fun DailyRoutineChecklistCard(
     onSnooze: () -> Unit,
     onMarkDone: (Boolean) -> Unit,
     onPreviewNotify: () -> Unit,
+    canEditRecords: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val steps = listOf(
-        "Enter Nov 26 Padel & Football sheets (07:40 AM)",
-        "Verify Nov unreturned keys (M-A04-16, M-F30-18) & 4 Move-In T-codes (SI 1638–1645)",
+        "Enter prior-day Padel & Football sheets (07:40 AM)",
+        "Verify open unreturned keys",
         "Confirm daily PM Visitors & Apartment Viewings",
         "Review open Maintenance Work Orders"
     )
@@ -626,7 +643,7 @@ fun DailyRoutineChecklistCard(
                         .clickable(
                             interactionSource = stepInteraction,
                             indication = androidx.compose.material3.ripple(),
-                            enabled = reminder != null
+                            enabled = reminder != null && canEditRecords
                         ) { onToggleStep(idx) }
                         .padding(vertical = 8.dp, horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -647,7 +664,7 @@ fun DailyRoutineChecklistCard(
                 }
             }
 
-            if (reminder != null) {
+            if (reminder != null && canEditRecords) {
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),

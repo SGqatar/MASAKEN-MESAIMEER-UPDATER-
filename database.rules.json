@@ -1,0 +1,33 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "workspaces": {
+      "$workspaceId": {
+        "admins": {
+          ".read": "auth != null && auth.token.email_verified == true && $workspaceId === 'masaken_mesaimeer_main'",
+          "$uid": {
+            ".write": "auth != null && auth.token.email_verified == true && $workspaceId === 'masaken_mesaimeer_main' && (root.child('workspaces/' + $workspaceId + '/admins/' + auth.uid).val() === true || ($uid === auth.uid && !root.child('workspaces/' + $workspaceId + '/admins').exists()))",
+            ".validate": "newData.isBoolean()"
+          }
+        },
+        "operators": {
+          "$uid": {
+            ".read": "auth != null && auth.token.email_verified == true && $workspaceId === 'masaken_mesaimeer_main' && ($uid === auth.uid || root.child('workspaces/' + $workspaceId + '/admins/' + auth.uid).val() === true)",
+            ".write": "auth != null && auth.token.email_verified == true && $workspaceId === 'masaken_mesaimeer_main' && root.child('workspaces/' + $workspaceId + '/admins/' + auth.uid).val() === true",
+            ".validate": "newData.isBoolean()"
+          }
+        },
+        "rtdbMirror": {
+          ".read": "auth != null && auth.token.email_verified == true && $workspaceId === 'masaken_mesaimeer_main' && (root.child('workspaces/' + $workspaceId + '/admins/' + auth.uid).val() === true || root.child('workspaces/' + $workspaceId + '/operators/' + auth.uid).val() === true)",
+          ".write": "auth != null && auth.token.email_verified == true && $workspaceId === 'masaken_mesaimeer_main' && (root.child('workspaces/' + $workspaceId + '/admins/' + auth.uid).val() === true || root.child('workspaces/' + $workspaceId + '/operators/' + auth.uid).val() === true)",
+          ".validate": "newData.hasChildren(['syncedAtMillis', 'syncedAtDisplay', 'sportsBookings', 'keyRegister', 'pmVisitors']) && newData.child('syncedAtMillis').isNumber()"
+        }
+      }
+    },
+    "masakenMesaimeerOps": {
+      ".read": false,
+      ".write": false
+    }
+  }
+}

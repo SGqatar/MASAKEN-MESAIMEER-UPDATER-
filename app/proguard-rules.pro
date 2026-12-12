@@ -1,21 +1,23 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Keep rules for Masaken Mesaimeer release minification (R8)
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+-keepattributes SourceFile,LineNumberTable
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers class * {
+    @androidx.annotation.Keep <fields>;
+    @androidx.annotation.Keep <methods>;
+}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Room entities and database classes
+-keep class com.example.data.db.** { *; }
+-keep class * extends androidx.room.RoomDatabase
+-dontwarn androidx.room.**
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Firestore DTOs and WorkManager workers
+-keep class com.example.data.cloud.FirestoreUserProfile { *; }
+-keep class com.example.data.cloud.FirestoreSyncWorker { *; }
+-keep class com.example.data.sync.DailyBackupWorker { *; }
+
+# SQLCipher and Biometric
+-keep class net.zetetic.database.sqlcipher.** { *; }
+-dontwarn net.zetetic.**
+-dontwarn org.robolectric.**

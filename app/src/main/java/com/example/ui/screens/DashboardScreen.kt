@@ -3,29 +3,32 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Groups
@@ -33,9 +36,8 @@ import androidx.compose.material.icons.filled.HomeWork
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.WarningAmber
@@ -43,13 +45,15 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,39 +61,40 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
-import com.example.R
+import com.example.data.OpsDateTime
 import com.example.data.cloud.CloudSyncState
 import com.example.data.cloud.RtdbSyncState
+import com.example.data.db.AuditLogEntity
+import com.example.data.db.KahramaaAccountEntity
 import com.example.data.db.KeyRegisterEntity
 import com.example.data.db.MaintenanceRequestEntity
 import com.example.data.db.OpsReminderEntity
 import com.example.data.db.ReminderType
+import com.example.data.db.SpareKeyInventoryEntity
 import com.example.data.db.SportsBookingEntity
 import com.example.data.db.VisitorDayEntity
+import com.example.data.db.WorkOrderEntity
+import com.example.ui.DashboardSummaryUiState
+import com.example.ui.DriveSyncUiState
 import com.example.ui.components.DailyRoutineChecklistCard
 import com.example.ui.components.LivePulseBeacon
 import com.example.ui.components.OpsAlertBanner
+import com.example.ui.components.OpsBubbleChip
 import com.example.ui.components.OpsMetricCard
 import com.example.ui.components.OpsQuickActionPill
+import com.example.ui.components.OpsSheetHeader
 import com.example.ui.components.OpsStatusPill
 import com.example.ui.components.SpringButton
 import com.example.ui.components.SpringOutlinedButton
-import com.example.ui.components.StaggeredMotionReveal
-import com.example.ui.components.springPressScale
+import com.example.ui.components.TenantDossierSheet
 import com.example.ui.theme.OpsAmber
 import com.example.ui.theme.OpsAmberDeep
 import com.example.ui.theme.OpsBorder
 import com.example.ui.theme.OpsConsole
-import com.example.ui.theme.OpsConsoleElevated
 import com.example.ui.theme.OpsCrimson
 import com.example.ui.theme.OpsCrimsonBorder
 import com.example.ui.theme.OpsCrimsonSurface
@@ -105,13 +110,25 @@ import com.example.ui.theme.OpsTabularFontFamily
 import com.example.ui.theme.OpsWhite
 import java.util.Locale
 
+private enum class HomeBubbleSheet {
+    BRIEFING_330,
+    MORNING_0740,
+    SAT_AUDIT,
+    UNRETURNED_ALERTS,
+    EXPORT_SNAPSHOTS
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
-    keys: List<KeyRegisterEntity>,
-    visitors: List<VisitorDayEntity>,
-    maintenance: List<MaintenanceRequestEntity>,
-    sports: List<SportsBookingEntity>,
-    reminders: List<OpsReminderEntity>,
+    keys: List<KeyRegisterEntity> = emptyList(),
+    visitors: List<VisitorDayEntity> = emptyList(),
+    maintenance: List<MaintenanceRequestEntity> = emptyList(),
+    sports: List<SportsBookingEntity> = emptyList(),
+    reminders: List<OpsReminderEntity> = emptyList(),
+    spareKeys: List<SpareKeyInventoryEntity> = emptyList(),
+    kahramaaAccounts: List<KahramaaAccountEntity> = emptyList(),
+    auditLogs: List<AuditLogEntity> = emptyList(),
     hasNotificationPermission: Boolean,
     onRequestNotificationPermission: () -> Unit,
     onNavigateToKeys: () -> Unit,
@@ -127,190 +144,191 @@ fun DashboardScreen(
     onOpenLiveIngest: () -> Unit,
     onExportXlsx: () -> Unit,
     onExportJson: () -> Unit,
+    onRevealPii: (String, String, String) -> Unit = { _, _, _ -> },
     operatorLabel: String = "",
+    workspaceRole: String = "operator",
+    isOwnerAdmin: Boolean = false,
+    onOpenAdminAccess: () -> Unit = {},
     cloudSyncState: CloudSyncState = CloudSyncState.SignedOut,
+    rejectedSyncErrors: List<String> = emptyList(),
+    onDismissRejectedSyncError: (String) -> Unit = {},
+    onDismissAllRejectedSyncErrors: () -> Unit = {},
     rtdbUrl: String = "",
     rtdbSyncState: RtdbSyncState = RtdbSyncState.Unconfigured,
     onSaveRtdbUrl: (String) -> Unit = {},
     onSyncRtdbNow: () -> Unit = {},
+    driveSyncUiState: DriveSyncUiState = DriveSyncUiState.Unconfigured,
+    onCheckDriveUpdates: () -> Unit = {},
+    onDismissDriveUpdate: () -> Unit = {},
+    onLockApp: () -> Unit = {},
     onSignOut: () -> Unit = {},
+    onOpenTenantSearch: (() -> Unit)? = null,
+    summary: DashboardSummaryUiState? = null,
+    canEditRecords: Boolean = true,
+    workOrders: List<WorkOrderEntity> = emptyList(),
     modifier: Modifier = Modifier
 ) {
-    val novUnreturnedKeys = remember(keys) { keys.filter { it.isCurrentMonthUnreturnedAlert } }
-    val backlogRedKeys = remember(keys) { keys.filter { it.isUnreturnedAlert && !it.isCurrentMonthUnreturnedAlert } }
-    val allUnreturnedKeys = remember(keys) { keys.filter { it.isUnreturnedAlert } }
-    val moveInPendingKeys = remember(keys) { keys.filter { it.isMoveInPendingTCode } }
-    val todayVisitor = remember(visitors) { visitors.firstOrNull { it.dateIso == "2026-11-26" } }
-    val footballCount = remember(sports) { sports.count { it.sport.equals("FOOTBALL", ignoreCase = true) } }
-    val padelCount = remember(sports) { sports.count { it.sport.equals("PADEL", ignoreCase = true) } }
-    val totalSportsHours = remember(sports) { sports.sumOf { it.durationPlayed } }
-    val daily0740 = remember(reminders) { reminders.firstOrNull { it.type == ReminderType.DAILY_0740 } }
-    val daily1530 = remember(reminders) { reminders.firstOrNull { it.type == ReminderType.DAILY_1530 } }
-    val satAudit = remember(reminders) { reminders.firstOrNull { it.type == ReminderType.SAT_AUDIT_0900 } }
-    val keyReminders = remember(reminders) { reminders.filter { it.type == ReminderType.KEY_NEXT_DAY && !it.isDone } }
+    val todayIso = summary?.todayIso ?: remember { OpsDateTime.todayIso() }
+    val todayDisplay = summary?.todayDisplay ?: remember { OpsDateTime.todayDisplay() }
+    val currentMonthShort = summary?.currentMonthShort ?: remember { OpsDateTime.currentMonthShortLabel() }
+    val latestKeySi = summary?.latestKeySi ?: remember(keys) { keys.maxOfOrNull { it.si } ?: 0 }
+    val novUnreturnedKeys = summary?.novUnreturnedKeys ?: remember(keys) { keys.filter { it.isCurrentMonthUnreturnedAlert } }
+    val backlogRedKeys = summary?.backlogRedKeys ?: remember(keys) { keys.filter { it.isUnreturnedAlert && !it.isCurrentMonthUnreturnedAlert } }
+    val allUnreturnedKeys = summary?.allUnreturnedKeys ?: remember(keys) { keys.filter { it.isUnreturnedAlert } }
+    val moveInPendingKeys = summary?.moveInPendingKeys ?: remember(keys) { keys.filter { it.isMoveInPendingTCode } }
+    val todayVisitor = summary?.todayVisitor ?: remember(visitors, todayIso) { visitors.firstOrNull { it.dateIso == todayIso } }
+    val footballCount = summary?.footballCount ?: remember(sports) { sports.count { it.sport.equals("FOOTBALL", ignoreCase = true) } }
+    val padelCount = summary?.padelCount ?: remember(sports) { sports.count { it.sport.equals("PADEL", ignoreCase = true) } }
+    val totalSportsHours = summary?.totalSportsHours ?: remember(sports) { sports.sumOf { it.durationPlayed } }
+    val sportsTotalCount = summary?.sportsTotalCount ?: sports.size
+    val maintenanceCount = summary?.maintenanceCount ?: maintenance.size
+    val daily0740 = summary?.daily0740 ?: remember(reminders) { reminders.firstOrNull { it.type == ReminderType.DAILY_0740 } }
+    val daily1530 = summary?.daily1530 ?: remember(reminders) { reminders.firstOrNull { it.type == ReminderType.DAILY_1530 } }
+    val satAudit = summary?.satAudit ?: remember(reminders) { reminders.firstOrNull { it.type == ReminderType.SAT_AUDIT_0900 } }
+    val openCheckIsrael = summary?.openCheckIsrael ?: remember(reminders) { reminders.firstOrNull { it.id == "open_check_a4_16_israel" && !it.isDone } }
+    val keyReminders = summary?.keyReminders ?: remember(reminders) { reminders.filter { it.type == ReminderType.KEY_NEXT_DAY && !it.isDone } }
 
     var showHomeViewingDialog by remember { mutableStateOf(false) }
-    var showRtdbDialog by remember { mutableStateOf(false) }
+    var showTenantDossierSheet by remember { mutableStateOf(false) }
+    var activeHomeSheet by remember { mutableStateOf<HomeBubbleSheet?>(null) }
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .background(OpsObsidian),
-        contentPadding = PaddingValues(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Hero Header Card — "MASAKEN MESAIMEER"
-        item {
-            StaggeredMotionReveal(delayMillis = 0) {
-                Box(
+        if (rejectedSyncErrors.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = OpsCrimsonSurface),
+                    border = BorderStroke(1.dp, OpsCrimsonBorder),
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier
+                        .widthIn(max = 620.dp)
                         .fillMaxWidth()
-                        .height(176.dp)
-                        .clip(MaterialTheme.shapes.large)
-                        .background(OpsSlate)
+                        .testTag("rejected_sync_banner")
                 ) {
-                    val bannerContext = LocalContext.current
-                    AsyncImage(
-                        model = ImageRequest.Builder(bannerContext)
-                            .data(R.drawable.img_doha_ops_banner_1795716743874)
-                            .crossfade(false)
-                            .build(),
-                        contentDescription = "Masaken Mesaimeer Doha banner",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(
-                                        OpsObsidian.copy(alpha = 0.94f),
-                                        OpsObsidian.copy(alpha = 0.72f),
-                                        OpsObsidian.copy(alpha = 0.35f)
-                                    )
-                                )
-                            )
-                    )
                     Column(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Start,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            OpsStatusPill(
-                                label = "MASAKEN MESAIMEER",
-                                containerColor = OpsCyanDeep.copy(alpha = 0.92f),
-                                contentColor = OpsCyan
-                            )
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.WarningAmber,
+                                    contentDescription = "Rejected cloud sync warning",
+                                    tint = OpsCrimson
+                                )
+                                Text(
+                                    text = "Cloud Sync Attention (${rejectedSyncErrors.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = OpsWhite
+                                )
+                            }
+                            if (rejectedSyncErrors.size > 1) {
+                                TextButton(
+                                    onClick = onDismissAllRejectedSyncErrors,
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Text("Dismiss All", color = OpsWhite)
+                                }
+                            }
                         }
-                        Column {
-                            Text(
-                                text = "Masaken Mesaimeer",
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = OpsWhite
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "Key Register SI 1645 • Sports Nov 26 (140 rows) • Daily Briefing 3:30 PM",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = OpsSteel
-                            )
+                        rejectedSyncErrors.forEach { errMsg ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = errMsg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = OpsCrimsonText,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { onDismissRejectedSyncError(errMsg) },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Text("Dismiss", color = OpsWhite)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Signed-in Operator Session & Automatic Real-Time Background Sync Strip
-        item {
-            StaggeredMotionReveal(delayMillis = 25) {
-                val (syncLabel, syncColor, syncIcon) = when (cloudSyncState) {
-                    is CloudSyncState.Synced -> Triple("AUTO-SYNC LIVE", OpsEmerald, Icons.Filled.CloudDone)
-                    is CloudSyncState.Syncing -> Triple("SYNCING IN BACKGROUND...", OpsCyan, Icons.Filled.CloudSync)
-                    is CloudSyncState.Error -> Triple("OFFLINE QUEUE", OpsAmber, Icons.Filled.CloudOff)
-                    is CloudSyncState.SignedOut -> Triple("SIGNED OUT", OpsSteel, Icons.Filled.CloudOff)
-                }
-                val secondarySyncText = when {
-                    rtdbUrl.isBlank() -> syncLabel
-                    rtdbSyncState is RtdbSyncState.Synced -> "$syncLabel  •  RTDB ${rtdbSyncState.lastSyncedLabel}"
-                    rtdbSyncState is RtdbSyncState.Syncing -> "$syncLabel  •  RTDB Auto-Syncing..."
-                    rtdbSyncState is RtdbSyncState.Error -> "$syncLabel  •  RTDB Retry Queued"
-                    else -> "$syncLabel  •  RTDB Auto-Mirror On"
-                }
+        if (isOwnerAdmin && driveSyncUiState is DriveSyncUiState.UpdateAvailable) {
+            item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = OpsConsole),
-                    border = BorderStroke(1.dp, OpsBorder),
-                    shape = MaterialTheme.shapes.medium
+                    colors = CardDefaults.cardColors(containerColor = OpsAmberDeep),
+                    border = BorderStroke(1.dp, OpsAmber.copy(alpha = 0.7f)),
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .widthIn(max = 620.dp)
+                        .fillMaxWidth()
+                        .testTag("drive_update_available_banner")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = syncIcon,
-                                contentDescription = syncLabel,
-                                tint = syncColor,
-                                modifier = Modifier.size(18.dp)
+                        Icon(
+                            imageVector = Icons.Filled.CloudSync,
+                            contentDescription = "Google Drive master workbook updated",
+                            tint = OpsAmber
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Master .xlsx Updated in Drive",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = OpsWhite
                             )
-                            Column {
-                                Text(
-                                    text = operatorLabel.ifBlank { "Signed-in Operator" },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = OpsWhite
-                                )
-                                Text(
-                                    text = secondarySyncText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = syncColor
-                                )
-                            }
+                            Text(
+                                text = "${driveSyncUiState.config.masterFileName.ifBlank { "Shared Master Workbook" }} has newer changes. Preview diff before applying.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OpsAmber
+                            )
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            IconButton(
-                                onClick = { showRtdbDialog = true },
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("rtdb_url_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Settings,
-                                    contentDescription = "Background RTDB mirror settings",
-                                    tint = if (rtdbUrl.isBlank()) OpsSteel else OpsCyan,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                            if (canEditRecords) {
+                                SpringButton(
+                                    onClick = onCheckDriveUpdates,
+                                    colors = ButtonDefaults.buttonColors(containerColor = OpsAmber, contentColor = OpsObsidian),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("drive_banner_review_button")
+                                ) {
+                                    Text("Review Changes", fontWeight = FontWeight.Bold)
+                                }
                             }
-                            SpringOutlinedButton(
-                                onClick = onSignOut,
-                                border = BorderStroke(1.dp, OpsBorder),
+                            TextButton(
+                                onClick = onDismissDriveUpdate,
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .testTag("sign_out_button")
+                                    .testTag("drive_banner_dismiss_button")
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Logout,
-                                    contentDescription = "Sign out",
-                                    tint = OpsSteel,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Sign Out", color = OpsWhite)
+                                Text("Dismiss", color = OpsAmber)
                             }
                         }
                     }
@@ -318,51 +336,146 @@ fun DashboardScreen(
             }
         }
 
-        // Tactile Real-Time Command Action Strip
+        // Centered Home Tenant & Flat Dossier Search + All-in-One .xlsx Uploader Hub
         item {
-            StaggeredMotionReveal(delayMillis = 50) {
-                Row(
+            Card(
+                colors = CardDefaults.cardColors(containerColor = OpsConsole),
+                border = BorderStroke(1.dp, OpsCyan.copy(alpha = 0.55f)),
+                shape = MaterialTheme.shapes.large,
+                modifier = Modifier
+                    .widthIn(max = 620.dp)
+                    .fillMaxWidth()
+                    .testTag("home_tenant_and_uploader_hub")
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(horizontal = 16.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OpsQuickActionPill(
-                        label = "XLSX · CSV · Photo",
-                        icon = Icons.Filled.PhotoCamera,
-                        accentColor = OpsCyan,
-                        testTag = "quick_live_ingest_pill",
-                        onClick = onOpenLiveIngest
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OpsStatusPill(
+                            label = "AI AUTO-DETECT",
+                            containerColor = OpsEmeraldDeep,
+                            contentColor = OpsEmerald
+                        )
+                        if (!canEditRecords) {
+                            OpsStatusPill(
+                                label = "VIEW-ONLY",
+                                containerColor = OpsAmberDeep,
+                                contentColor = OpsAmber
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (canEditRecords) "Tenant Lookup & All-in-One Upload" else "Tenant & Unit Lookup",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = OpsWhite,
+                        textAlign = TextAlign.Center
                     )
-                    OpsQuickActionPill(
-                        label = "Reports & Insp.",
-                        icon = Icons.Filled.Assessment,
-                        accentColor = OpsAmber,
-                        testTag = "quick_reports_pill",
-                        onClick = onNavigateToReports
+                    Text(
+                        text = if (canEditRecords) {
+                            "Search any flat, tenant, or T-Code for Move-In dates, keys given, spares, Kahramaa meters, maintenance, viewings & sports—or upload any .xlsx workbook directly."
+                        } else {
+                            "Search any flat, tenant, or T-Code for Move-In dates, keys given, spares, Kahramaa meters, maintenance, viewings & sports (read-only Viewer access)."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OpsSteel,
+                        textAlign = TextAlign.Center
                     )
+                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SpringButton(
+                            onClick = {
+                                if (onOpenTenantSearch != null) {
+                                    onOpenTenantSearch()
+                                } else {
+                                    showTenantDossierSheet = true
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = OpsCyan, contentColor = OpsObsidian),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("home_tenant_search_button")
+                        ) {
+                            Icon(Icons.Filled.PersonSearch, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Search Tenant", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
+                        if (canEditRecords) {
+                            SpringButton(
+                                onClick = onOpenLiveIngest,
+                                colors = ButtonDefaults.buttonColors(containerColor = OpsEmerald, contentColor = OpsObsidian),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("all_in_one_upload_xlsx_button")
+                            ) {
+                                Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Upload .xlsx", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Single-Row Equal-Width Quick Action Strip (Reports, +1 Visitor, +1 Viewing, Keys)
+        item {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 620.dp)
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OpsQuickActionPill(
+                    label = "Reports",
+                    icon = Icons.Filled.Assessment,
+                    accentColor = OpsAmber,
+                    testTag = "quick_reports_pill",
+                    onClick = onNavigateToReports,
+                    compactStacked = true,
+                    modifier = Modifier.weight(1f)
+                )
+                if (canEditRecords) {
                     OpsQuickActionPill(
                         label = "+1 Visitor",
                         icon = Icons.Filled.PersonAdd,
                         accentColor = OpsEmerald,
                         testTag = "quick_plus_visitor_pill",
-                        onClick = onPlusOneVisitor
+                        onClick = onPlusOneVisitor,
+                        compactStacked = true,
+                        modifier = Modifier.weight(1f)
                     )
                     OpsQuickActionPill(
                         label = "+1 Viewing",
                         icon = Icons.Filled.HomeWork,
                         accentColor = OpsAmber,
                         testTag = "quick_plus_viewing_pill",
-                        onClick = { showHomeViewingDialog = true }
-                    )
-                    OpsQuickActionPill(
-                        label = "Keys (${novUnreturnedKeys.size})",
-                        icon = Icons.Filled.Key,
-                        accentColor = if (novUnreturnedKeys.isNotEmpty()) OpsCrimson else OpsEmerald,
-                        testTag = "quick_keys_pill",
-                        onClick = onNavigateToKeys
+                        onClick = { showHomeViewingDialog = true },
+                        compactStacked = true,
+                        modifier = Modifier.weight(1f)
                     )
                 }
+                OpsQuickActionPill(
+                    label = "Keys (${novUnreturnedKeys.size})",
+                    icon = Icons.Filled.Key,
+                    accentColor = if (novUnreturnedKeys.isNotEmpty()) OpsCrimson else OpsEmerald,
+                    testTag = "quick_keys_pill",
+                    onClick = onNavigateToKeys,
+                    compactStacked = true,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
 
@@ -372,7 +485,10 @@ fun DashboardScreen(
                 Card(
                     colors = CardDefaults.cardColors(containerColor = OpsAmberDeep),
                     border = BorderStroke(1.dp, OpsAmber.copy(alpha = 0.5f)),
-                    shape = MaterialTheme.shapes.medium
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .widthIn(max = 620.dp)
+                        .fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
@@ -410,262 +526,414 @@ fun DashboardScreen(
             }
         }
 
-        // 2x2 Operational KPI Grid with Staggered Spring Motion
+        // 2x2 Operational KPI Grid (single-pass uniform min-height layout)
         item {
-            StaggeredMotionReveal(delayMillis = 100) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        val novUnitLabels = novUnreturnedKeys.joinToString(", ") {
-                            it.flatUnitLocation.removePrefix("M-")
-                        }.ifBlank { "All returned" }
-                        val backlogNote = if (backlogRedKeys.isNotEmpty()) {
-                            " • SI ${backlogRedKeys.joinToString { it.si.toString() }} (Jul)"
-                        } else ""
-                        OpsMetricCard(
-                            title = "Unreturned Keys",
-                            count = novUnreturnedKeys.size,
-                            subtitle = "$novUnitLabels • ${moveInPendingKeys.size} Move-In$backlogNote",
-                            accentColor = if (novUnreturnedKeys.isNotEmpty()) OpsCrimson else OpsEmerald,
-                            icon = Icons.Filled.Key,
-                            testTag = "kpi_unreturned_keys",
-                            onClick = onNavigateToKeys,
-                            pulseWhenPositive = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OpsMetricCard(
-                            title = "Today Visitors",
-                            count = todayVisitor?.visitorCount ?: 8,
-                            subtitle = "${todayVisitor?.viewingCount ?: 2} viewings (${todayVisitor?.flatDetails ?: "M-C13-16, M-C15-21"})",
-                            accentColor = OpsCyan,
-                            icon = Icons.Filled.Groups,
-                            testTag = "kpi_today_visitors",
-                            onClick = onNavigateToVisitors,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OpsMetricCard(
-                            title = "Nov Sports Log",
-                            count = sports.size,
-                            subtitle = String.format(Locale.US, "%d FB / %d PD • %.1f hrs", footballCount, padelCount, totalSportsHours),
-                            accentColor = OpsAmber,
-                            icon = Icons.Filled.SportsSoccer,
-                            testTag = "kpi_sports_bookings",
-                            onClick = onNavigateToSports,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OpsMetricCard(
-                            title = "Maintenance",
-                            count = maintenance.size,
-                            subtitle = "Active work orders & resident requests",
-                            accentColor = OpsEmerald,
-                            icon = Icons.Filled.Build,
-                            testTag = "kpi_maintenance_orders",
-                            onClick = onNavigateToVisitors,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 620.dp)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    val novUnitLabels = novUnreturnedKeys.joinToString(", ") {
+                        it.flatUnitLocation.removePrefix("M-")
+                    }.ifBlank { "All returned" }
+                    val backlogNote = if (backlogRedKeys.isNotEmpty()) {
+                        " (+${backlogRedKeys.size} earlier)"
+                    } else ""
+                    OpsMetricCard(
+                        title = "Unreturned Keys",
+                        count = novUnreturnedKeys.size,
+                        subtitle = "$novUnitLabels$backlogNote",
+                        accentColor = if (novUnreturnedKeys.isNotEmpty()) OpsCrimson else OpsEmerald,
+                        icon = Icons.Filled.Key,
+                        testTag = "kpi_unreturned_keys",
+                        onClick = onNavigateToKeys,
+                        pulseWhenPositive = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 122.dp)
+                    )
+                    val todayViewingFlats = todayVisitor?.flatDetails?.takeIf { it.isNotBlank() && it != "-" }
+                    OpsMetricCard(
+                        title = "Today Visitors",
+                        count = todayVisitor?.visitorCount ?: 0,
+                        subtitle = if (todayViewingFlats != null) {
+                            "${todayVisitor.viewingCount} viewings ($todayViewingFlats)"
+                        } else {
+                            "${todayVisitor?.viewingCount ?: 0} viewings today"
+                        },
+                        accentColor = OpsCyan,
+                        icon = Icons.Filled.Groups,
+                        testTag = "kpi_today_visitors",
+                        onClick = onNavigateToVisitors,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 122.dp)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OpsMetricCard(
+                        title = "$currentMonthShort Sports",
+                        count = sportsTotalCount,
+                        subtitle = String.format(Locale.US, "%d FB / %d PD • %.1f hrs", footballCount, padelCount, totalSportsHours),
+                        accentColor = OpsAmber,
+                        icon = Icons.Filled.SportsSoccer,
+                        testTag = "kpi_sports_bookings",
+                        onClick = onNavigateToSports,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 122.dp)
+                    )
+                    OpsMetricCard(
+                        title = "Maintenance",
+                        count = maintenanceCount,
+                        subtitle = "Active work orders & requests",
+                        accentColor = OpsEmerald,
+                        icon = Icons.Filled.Build,
+                        testTag = "kpi_maintenance_orders",
+                        onClick = onNavigateToVisitors,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 122.dp)
+                    )
                 }
             }
         }
 
-        // 3:30 PM Daily Briefing Card
+        // Compact Operations Bubble Hub (Secondary briefings, checklists, alerts & exports)
         item {
-            StaggeredMotionReveal(delayMillis = 125) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = OpsConsole),
-                    border = BorderStroke(1.dp, OpsCyan.copy(alpha = 0.45f)),
-                    shape = MaterialTheme.shapes.large,
-                    modifier = Modifier.testTag("daily_briefing_330_card")
+            val checklistMask = daily0740?.checklistMask ?: 0
+            val checklistDone = (0 until 4).count { (checklistMask and (1 shl it)) != 0 }
+            val morningDone = daily0740?.isDone == true
+
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 620.dp)
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "OPERATIONS CONSOLE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OpsSteel,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    OpsBubbleChip(
+                        title = "3:30 PM Briefing",
+                        subtitle = if (novUnreturnedKeys.isNotEmpty()) "${novUnreturnedKeys.size} key alert" else "All clear • $todayDisplay",
+                        icon = Icons.Filled.Schedule,
+                        accentColor = OpsCyan,
+                        badgeText = "LIVE",
+                        badgeColor = OpsCyan,
+                        compactDual = true,
+                        onClick = { activeHomeSheet = HomeBubbleSheet.BRIEFING_330 },
+                        testTag = "briefing_330_bubble",
+                        modifier = Modifier.weight(1f)
+                    )
+                    OpsBubbleChip(
+                        title = "07:40 AM Check",
+                        subtitle = if (morningDone) "Routine complete" else "${4 - checklistDone} steps left",
+                        icon = Icons.Filled.Checklist,
+                        accentColor = if (morningDone) OpsEmerald else OpsAmber,
+                        badgeText = "$checklistDone/4",
+                        badgeColor = if (morningDone) OpsEmerald else OpsAmber,
+                        compactDual = true,
+                        onClick = { activeHomeSheet = HomeBubbleSheet.MORNING_0740 },
+                        testTag = "morning_check_bubble",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (allUnreturnedKeys.isNotEmpty()) {
+                        OpsBubbleChip(
+                            title = "Unreturned Alerts",
+                            subtitle = "${novUnreturnedKeys.size} this mo" + if (backlogRedKeys.isNotEmpty()) " +${backlogRedKeys.size}" else "",
+                            icon = Icons.Filled.WarningAmber,
+                            accentColor = OpsCrimson,
+                            badgeText = "${allUnreturnedKeys.size}",
+                            badgeColor = OpsCrimsonText,
+                            highlighted = true,
+                            onClick = { activeHomeSheet = HomeBubbleSheet.UNRETURNED_ALERTS },
+                            testTag = "unreturned_alerts_bubble"
+                        )
+                    }
+                    if (satAudit != null && !satAudit.isDone) {
+                        OpsBubbleChip(
+                            title = "Saturday Audit",
+                            subtitle = "09:00 AM key verify",
+                            icon = Icons.Filled.Alarm,
+                            accentColor = OpsAmber,
+                            badgeText = "OPEN",
+                            badgeColor = OpsAmber,
+                            onClick = { activeHomeSheet = HomeBubbleSheet.SAT_AUDIT },
+                            testTag = "sat_audit_bubble"
+                        )
+                    }
+                    OpsBubbleChip(
+                        title = "Export & Snapshots",
+                        subtitle = "Workbook .xlsx • JSON",
+                        icon = Icons.Filled.Download,
+                        accentColor = OpsAmber,
+                        badgeText = "EXPORT",
+                        badgeColor = OpsAmber,
+                        onClick = { activeHomeSheet = HomeBubbleSheet.EXPORT_SNAPSHOTS },
+                        testTag = "export_snapshots_bubble"
+                    )
+                }
+            }
+        }
+    }
+
+    activeHomeSheet?.let { sheet ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { activeHomeSheet = null },
+            sheetState = sheetState,
+            containerColor = OpsSlate,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                when (sheet) {
+                    HomeBubbleSheet.BRIEFING_330 -> {
+                        OpsSheetHeader(
+                            title = "3:30 PM Daily Briefing",
+                            subtitle = "${todayDisplay.uppercase(Locale.ROOT)} • Live Summary",
+                            icon = Icons.Filled.Schedule,
+                            accentColor = OpsCyan,
+                            onDismiss = { activeHomeSheet = null },
+                            closeTestTag = "close_briefing_sheet"
+                        )
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = OpsConsole),
+                            border = BorderStroke(1.dp, OpsCyan.copy(alpha = 0.45f)),
+                            shape = MaterialTheme.shapes.large,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("daily_briefing_330_card")
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                LivePulseBeacon(color = OpsCyan, size = 7.dp)
-                                Icon(Icons.Filled.Schedule, contentDescription = null, tint = OpsCyan, modifier = Modifier.size(18.dp))
+                                val novAlertLine = novUnreturnedKeys.joinToString(", ") {
+                                    "${it.flatUnitLocation} (SI ${it.si})"
+                                }.ifBlank { "None" }
+                                val backlogSuffix = if (backlogRedKeys.isNotEmpty()) {
+                                    " + ${backlogRedKeys.size} earlier backlog (${backlogRedKeys.joinToString { "SI ${it.si}" }} confirm later)"
+                                } else ""
                                 Text(
-                                    text = "3:30 PM Daily Briefing",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = OpsWhite
+                                    text = "• This Month Unreturned (${novUnreturnedKeys.size}): $novAlertLine$backlogSuffix",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (novUnreturnedKeys.isNotEmpty()) OpsCrimsonText else OpsEmerald
                                 )
+                                val todayFlatsSummary = todayVisitor?.flatDetails?.takeIf { it.isNotBlank() && it != "-" }
+                                Text(
+                                    text = "• PM Visitors ($todayDisplay): ${todayVisitor?.visitorCount ?: 0} visitors, ${todayVisitor?.viewingCount ?: 0} viewings" +
+                                        if (todayFlatsSummary != null) " ($todayFlatsSummary)" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = OpsSteel
+                                )
+                                Text(
+                                    text = "• Court Bookings ($currentMonthShort): $sportsTotalCount total ($footballCount Football / $padelCount Padel • ${String.format(Locale.US, "%.1f", totalSportsHours)} hrs)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = OpsSteel
+                                )
+                                openCheckIsrael?.let { openNote ->
+                                    Text(
+                                        text = "• Open Check: ${openNote.message}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = OpsAmber
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    SpringButton(
+                                        onClick = {
+                                            activeHomeSheet = null
+                                            onNavigateToReports()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = OpsCyan, contentColor = OpsObsidian),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("briefing_open_reports_btn")
+                                    ) {
+                                        Icon(Icons.Filled.Assessment, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Reports & Insp.", fontWeight = FontWeight.Bold)
+                                    }
+                                    if (canEditRecords && daily1530 != null) {
+                                        SpringOutlinedButton(
+                                            onClick = { onPreviewNotify(daily1530) },
+                                            border = BorderStroke(1.dp, OpsCyan.copy(alpha = 0.6f)),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("briefing_preview_notify_btn")
+                                        ) {
+                                            Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = OpsCyan, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Notify", color = OpsCyan)
+                                        }
+                                    }
+                                }
                             }
-                            OpsStatusPill(
-                                label = "26-NOV-2026",
-                                containerColor = OpsCyanDeep,
-                                contentColor = OpsCyan
+                        }
+                    }
+
+                    HomeBubbleSheet.MORNING_0740 -> {
+                        OpsSheetHeader(
+                            title = "Morning Operations Check",
+                            subtitle = "Daily 07:40 AM Routine Checklist",
+                            icon = Icons.Filled.Checklist,
+                            accentColor = OpsAmber,
+                            onDismiss = { activeHomeSheet = null },
+                            closeTestTag = "close_morning_check_sheet"
+                        )
+                        DailyRoutineChecklistCard(
+                            reminder = daily0740,
+                            onToggleStep = { bit -> daily0740?.let { onToggleDailyStep(it, bit) } },
+                            onSnooze = { daily0740?.let(onSnoozeReminder) },
+                            onMarkDone = { done -> daily0740?.let { onDoneReminder(it, done) } },
+                            onPreviewNotify = { daily0740?.let(onPreviewNotify) },
+                            canEditRecords = canEditRecords,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    HomeBubbleSheet.SAT_AUDIT -> {
+                        OpsSheetHeader(
+                            title = "Saturday 09:00 AM Audit",
+                            subtitle = "Weekly Unreturned Key Verification",
+                            icon = Icons.Filled.Alarm,
+                            accentColor = OpsAmber,
+                            onDismiss = { activeHomeSheet = null },
+                            closeTestTag = "close_sat_audit_sheet"
+                        )
+                        satAudit?.let { audit ->
+                            OpsAlertBanner(
+                                reminder = audit,
+                                accentColor = OpsAmber,
+                                containerColor = OpsConsole,
+                                onActionClick = {
+                                    activeHomeSheet = null
+                                    onNavigateToKeys()
+                                },
+                                actionLabel = "Inspect Keys",
+                                onSnoozeClick = { onSnoozeReminder(audit) },
+                                onDoneClick = {
+                                    onDoneReminder(audit, true)
+                                    activeHomeSheet = null
+                                },
+                                onPreviewNotifyClick = { onPreviewNotify(audit) },
+                                canEditRecords = canEditRecords,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
-                        val novAlertLine = novUnreturnedKeys.joinToString(", ") {
-                            "${it.flatUnitLocation} (SI ${it.si})"
-                        }.ifBlank { "None" }
-                        val backlogSuffix = if (backlogRedKeys.isNotEmpty()) {
-                            " + ${backlogRedKeys.size} Jul backlog (${backlogRedKeys.joinToString { "SI ${it.si}" }} confirm later)"
-                        } else ""
-                        Text(
-                            text = "• Nov Unreturned (${novUnreturnedKeys.size}): $novAlertLine$backlogSuffix",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (novUnreturnedKeys.isNotEmpty()) OpsCrimsonText else OpsEmerald
-                        )
-                        val moveInUnits = moveInPendingKeys.joinToString(", ") { it.flatUnitLocation }.ifBlank { "None" }
-                        Text(
-                            text = "• Yesterday Move-In (${moveInPendingKeys.size}): $moveInUnits — Pending T-code (Mr. Shajith)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = OpsAmber
+                    }
+
+                    HomeBubbleSheet.UNRETURNED_ALERTS -> {
+                        OpsSheetHeader(
+                            title = "Unreturned Key Alerts",
+                            subtitle = "${novUnreturnedKeys.size} this month • ${backlogRedKeys.size} earlier backlog",
+                            icon = Icons.Filled.WarningAmber,
+                            accentColor = OpsCrimson,
+                            onDismiss = { activeHomeSheet = null },
+                            closeTestTag = "close_unreturned_alerts_sheet"
                         )
                         Text(
-                            text = "• PM Visitors (26-Nov): ${todayVisitor?.visitorCount ?: 8} visitors, ${todayVisitor?.viewingCount ?: 2} viewings (${todayVisitor?.flatDetails ?: "M-C13-16, M-C15-21"})",
+                            text = "Unreturned keys remain red until confirmed returned (Move-In keys excluded).",
                             style = MaterialTheme.typography.bodySmall,
-                            color = OpsSteel
-                        )
-                        Text(
-                            text = "• Court Bookings (Nov 1–26): ${sports.size} total ($footballCount Football / $padelCount Padel • ${String.format(Locale.US, "%.1f", totalSportsHours)} hrs)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = OpsSteel
+                            color = OpsCrimsonText
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             SpringButton(
-                                onClick = onNavigateToReports,
-                                colors = ButtonDefaults.buttonColors(containerColor = OpsCyan, contentColor = OpsObsidian),
+                                onClick = {
+                                    activeHomeSheet = null
+                                    onNavigateToKeys()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = OpsCrimson, contentColor = OpsWhite),
                                 modifier = Modifier
                                     .weight(1f)
                                     .minimumInteractiveComponentSize()
-                                    .testTag("briefing_open_reports_btn")
                             ) {
-                                Icon(Icons.Filled.Assessment, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Reports & Insp.", fontWeight = FontWeight.Bold)
+                                Text("Open Key Register", fontWeight = FontWeight.Bold)
                             }
-                            if (daily1530 != null) {
+                            if (canEditRecords && keyReminders.isNotEmpty()) {
                                 SpringOutlinedButton(
-                                    onClick = { onPreviewNotify(daily1530) },
-                                    border = BorderStroke(1.dp, OpsCyan.copy(alpha = 0.6f)),
+                                    onClick = { onPreviewNotify(keyReminders.first()) },
+                                    border = BorderStroke(1.dp, OpsCrimsonText.copy(alpha = 0.6f)),
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
-                                        .testTag("briefing_preview_notify_btn")
+                                        .testTag("test_key_notification_btn")
                                 ) {
-                                    Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = OpsCyan, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = OpsCrimsonText, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Notify", color = OpsCyan)
+                                    Text("Notify", color = OpsCrimsonText)
                                 }
                             }
                         }
-                    }
-                }
-            }
-        }
-
-        // Saturday Nov 28, 2026 09:00 AM Audit Banner
-        if (satAudit != null && !satAudit.isDone) {
-            item {
-                StaggeredMotionReveal(delayMillis = 150) {
-                    OpsAlertBanner(
-                        reminder = satAudit,
-                        accentColor = OpsAmber,
-                        containerColor = OpsConsole,
-                        onActionClick = onNavigateToKeys,
-                        actionLabel = "Inspect Keys",
-                        onSnoozeClick = { onSnoozeReminder(satAudit) },
-                        onDoneClick = { onDoneReminder(satAudit, true) },
-                        onPreviewNotifyClick = { onPreviewNotify(satAudit) }
-                    )
-                }
-            }
-        }
-
-        // Daily 07:40 AM Next-Day Sports & Log Check Card
-        item {
-            StaggeredMotionReveal(delayMillis = 190) {
-                DailyRoutineChecklistCard(
-                    reminder = daily0740,
-                    onToggleStep = { bit -> daily0740?.let { onToggleDailyStep(it, bit) } },
-                    onSnooze = { daily0740?.let(onSnoozeReminder) },
-                    onMarkDone = { done -> daily0740?.let { onDoneReminder(it, done) } },
-                    onPreviewNotify = { daily0740?.let(onPreviewNotify) }
-                )
-            }
-        }
-
-        // Next-Day Unreturned Key Verification Alerts
-        if (allUnreturnedKeys.isNotEmpty()) {
-            item {
-                StaggeredMotionReveal(delayMillis = 220) {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = OpsCrimsonSurface),
-                        border = BorderStroke(1.dp, OpsCrimsonBorder),
-                        shape = MaterialTheme.shapes.large
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        allUnreturnedKeys.forEach { unreturnedKey ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = OpsCrimsonSurface),
+                                border = BorderStroke(1.dp, OpsCrimsonBorder.copy(alpha = 0.7f)),
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                LivePulseBeacon(color = OpsCrimson, size = 8.dp)
-                                Icon(
-                                    imageVector = Icons.Filled.WarningAmber,
-                                    contentDescription = null,
-                                    tint = OpsCrimson
-                                )
-                                val backlogTag = if (backlogRedKeys.isNotEmpty()) " (+${backlogRedKeys.size} Jul)" else ""
-                                Text(
-                                    text = "Unreturned Keys: ${novUnreturnedKeys.size} This Month$backlogTag",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = OpsWhite
-                                )
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "Nov alerts (M-A04-16, M-F30-18) plus July SI 1283 kept red until confirmed returned (Move-In keys excluded).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = OpsCrimsonText
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            allUnreturnedKeys.forEach { key ->
-                                val rowInteraction = remember { MutableInteractionSource() }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .springPressScale(rowInteraction, pressedScale = 0.98f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable(
-                                            interactionSource = rowInteraction,
-                                            indication = androidx.compose.material3.ripple(),
-                                            onClick = onNavigateToKeys
-                                        )
-                                        .padding(vertical = 8.dp, horizontal = 6.dp),
+                                        .clickable {
+                                            activeHomeSheet = null
+                                            onNavigateToKeys()
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "SI ${key.si} • ${key.flatUnitLocation}",
+                                            text = "SI ${unreturnedKey.si} • ${unreturnedKey.flatUnitLocation}",
                                             style = MaterialTheme.typography.labelLarge.copy(fontFamily = OpsTabularFontFamily),
                                             color = OpsWhite
                                         )
                                         Text(
-                                            text = "${key.issuedTo} (${key.dateOut} ${key.timeOut}) — ${key.status}",
+                                            text = "${unreturnedKey.issuedTo} (${OpsDateTime.formatForDisplay(unreturnedKey.dateOut)} ${OpsDateTime.formatTimeAmPm(unreturnedKey.timeOut)}) — ${unreturnedKey.status}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = OpsCrimsonText
                                         )
                                     }
+                                    Spacer(Modifier.width(8.dp))
                                     OpsStatusPill(
                                         label = "VERIFY",
                                         containerColor = OpsCrimsonBorder.copy(alpha = 0.45f),
@@ -673,87 +941,68 @@ fun DashboardScreen(
                                     )
                                 }
                             }
-                            if (keyReminders.isNotEmpty()) {
-                                Spacer(Modifier.height(6.dp))
-                                SpringOutlinedButton(
-                                    onClick = { onPreviewNotify(keyReminders.first()) },
-                                    border = BorderStroke(1.dp, OpsCrimsonText.copy(alpha = 0.5f)),
-                                    modifier = Modifier.testTag("test_key_notification_btn")
+                        }
+                    }
+
+                    HomeBubbleSheet.EXPORT_SNAPSHOTS -> {
+                        OpsSheetHeader(
+                            title = "Export & Snapshots",
+                            subtitle = "Workbook .xlsx & Full JSON Backup",
+                            icon = Icons.Filled.Download,
+                            accentColor = OpsAmber,
+                            onDismiss = { activeHomeSheet = null },
+                            closeTestTag = "close_export_snapshots_sheet"
+                        )
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = OpsConsole),
+                            border = BorderStroke(1.dp, OpsBorder),
+                            shape = MaterialTheme.shapes.large,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    text = "Export formatted Excel (.xlsx) sheets with unreturned-key highlights or download a full JSON backup snapshot.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = OpsSteel
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = OpsCrimsonText, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Send Next-Day Key Alert", color = OpsCrimsonText)
+                                    SpringButton(
+                                        onClick = {
+                                            activeHomeSheet = null
+                                            onExportXlsx()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = OpsAmber, contentColor = OpsObsidian),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("export_xlsx_button")
+                                    ) {
+                                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Export .xlsx", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                    }
+                                    SpringOutlinedButton(
+                                        onClick = {
+                                            activeHomeSheet = null
+                                            onExportJson()
+                                        },
+                                        border = BorderStroke(1.dp, OpsBorder),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("export_json_button")
+                                    ) {
+                                        Text("Export JSON", color = OpsWhite, maxLines = 1, softWrap = false)
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
-
-        // Direct Live Add / Update & Export Hub
-        item {
-            StaggeredMotionReveal(delayMillis = 250) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = OpsConsole),
-                    border = BorderStroke(1.dp, OpsBorder),
-                    shape = MaterialTheme.shapes.large
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "Live Add / Update & Sync (XLSX · CSV · Photo)",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = OpsWhite
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Add or update any ledger in real time via .xlsx, .csv, .json, or photo, or export Excel sheets with red unreturned-key styling.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = OpsSteel
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            SpringButton(
-                                onClick = onOpenLiveIngest,
-                                colors = ButtonDefaults.buttonColors(containerColor = OpsCyan, contentColor = OpsObsidian),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("import_workbook_button")
-                            ) {
-                                Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("XLSX / CSV / Photo", fontWeight = FontWeight.Bold)
-                            }
-                            SpringOutlinedButton(
-                                onClick = onExportXlsx,
-                                border = BorderStroke(1.dp, OpsAmber.copy(alpha = 0.7f)),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("export_xlsx_button")
-                            ) {
-                                Icon(Icons.Filled.Download, contentDescription = null, tint = OpsAmber, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Export .xlsx", color = OpsAmber)
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        SpringOutlinedButton(
-                            onClick = onExportJson,
-                            border = BorderStroke(1.dp, OpsBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .minimumInteractiveComponentSize()
-                                .testTag("export_json_button")
-                        ) {
-                            Text("Export Full JSON Snapshot", color = OpsSteel)
-                        }
-                    }
-                }
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
@@ -792,44 +1041,18 @@ fun DashboardScreen(
         )
     }
 
-    if (showRtdbDialog) {
-        var urlDraft by remember(rtdbUrl) { mutableStateOf(rtdbUrl) }
-        AlertDialog(
-            onDismissRequest = { showRtdbDialog = false },
-            containerColor = OpsSlate,
-            titleContentColor = OpsWhite,
-            textContentColor = OpsSteel,
-            title = { Text("Background Realtime DB Mirror") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Cloud Firestore syncs automatically in the background. Optionally enter your .firebaseio.com URL to also auto-mirror changes in real time.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = OpsSteel
-                    )
-                    OutlinedTextField(
-                        value = urlDraft,
-                        onValueChange = { urlDraft = it },
-                        label = { Text("https://<your-db>.firebaseio.com") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                SpringButton(
-                    onClick = {
-                        onSaveRtdbUrl(urlDraft)
-                        showRtdbDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = OpsCyan, contentColor = OpsObsidian)
-                ) {
-                    Text("Save & Auto-Sync")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRtdbDialog = false }) { Text("Cancel", color = OpsSteel) }
-            }
+    if (showTenantDossierSheet) {
+        TenantDossierSheet(
+            keys = keys,
+            spareKeys = spareKeys,
+            kahramaaAccounts = kahramaaAccounts,
+            visitors = visitors,
+            maintenanceRequests = maintenance,
+            sportsBookings = sports,
+            auditLogs = auditLogs,
+            onRevealPii = onRevealPii,
+            onDismiss = { showTenantDossierSheet = false },
+            workOrders = workOrders
         )
     }
 }
