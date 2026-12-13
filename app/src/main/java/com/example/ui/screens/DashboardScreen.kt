@@ -594,7 +594,7 @@ fun DashboardScreen(
                     OpsMetricCard(
                         title = "Maintenance",
                         count = maintenanceCount,
-                        subtitle = "Active work orders & requests",
+                        subtitle = "Maintenance & repair requests",
                         accentColor = OpsEmerald,
                         icon = Icons.Filled.Build,
                         testTag = "kpi_maintenance_orders",

@@ -25,6 +25,7 @@ data class DailyDigestReport(
     val keysChanges: Int,
     val visitorsChanges: Int,
     val maintenanceChanges: Int,
+    val workOrdersChanges: Int = 0,
     val sportsChanges: Int,
     val otherChanges: Int,
     val actorCounts: Map<String, Int>,
@@ -84,6 +85,7 @@ object DailyChangeDigestManager {
         var keysChanges = 0
         var visitorsChanges = 0
         var maintenanceChanges = 0
+        var workOrdersChanges = 0
         var sportsChanges = 0
         var otherChanges = 0
         val actorCounts = linkedMapOf<String, Int>()
@@ -95,7 +97,8 @@ object DailyChangeDigestManager {
             when (entry.entityType.trim().uppercase(Locale.US)) {
                 "KEY", "KEYS", "KEY_REGISTER" -> keysChanges++
                 "VISITOR", "VISITORS", "VISITOR_DAY", "PM_VISITOR" -> visitorsChanges++
-                "MAINTENANCE", "MAINTENANCE_REQUEST", "WORK_ORDER" -> maintenanceChanges++
+                "MAINTENANCE", "MAINTENANCE_REQUEST" -> maintenanceChanges++
+                "WORK_ORDER", "WORK_ORDERS" -> workOrdersChanges++
                 "SPORTS", "SPORTS_BOOKING" -> sportsChanges++
                 else -> otherChanges++
             }
@@ -117,7 +120,7 @@ object DailyChangeDigestManager {
         val shortSummary = if (totalChanges == 0) {
             "No team changes recorded on $displayDate (Unreturned keys: $unreturnedKeysCount)"
         } else {
-            "$totalChanges change(s): $keysChanges keys, $visitorsChanges visitors, $maintenanceChanges maint, $sportsChanges sports"
+            "$totalChanges change(s): $keysChanges keys, $visitorsChanges visitors, $maintenanceChanges maint, $workOrdersChanges WO, $sportsChanges sports"
         }
 
         val plainBody = buildString {
@@ -127,7 +130,8 @@ object DailyChangeDigestManager {
             appendLine("Summary of Changes Recorded Today: $totalChanges")
             appendLine("• Keys Register Updates: $keysChanges")
             appendLine("• PM Visitors / Viewings Updates: $visitorsChanges")
-            appendLine("• Maintenance Updates: $maintenanceChanges")
+            appendLine("• Maintenance Request Updates: $maintenanceChanges")
+            appendLine("• Work Orders Updates: $workOrdersChanges")
             appendLine("• Sports Court Updates: $sportsChanges")
             if (otherChanges > 0) appendLine("• Other Ops / Imports / Dispatches: $otherChanges")
             appendLine()
@@ -158,7 +162,8 @@ object DailyChangeDigestManager {
                 "Total Logged Changes Today" to totalChanges.toString(),
                 "Keys Register Updates" to keysChanges.toString(),
                 "PM Visitors Updates" to visitorsChanges.toString(),
-                "Maintenance Updates" to maintenanceChanges.toString(),
+                "Maintenance Request Updates" to maintenanceChanges.toString(),
+                "Work Orders Updates" to workOrdersChanges.toString(),
                 "Sports Court Updates" to sportsChanges.toString(),
                 "Unreturned Keys Alert (Active)" to unreturnedKeysCount.toString(),
                 "Today Visitors / Viewings" to "${todayVisitor?.visitorCount ?: 0} / ${todayVisitor?.viewingCount ?: 0}"
@@ -197,6 +202,7 @@ object DailyChangeDigestManager {
             keysChanges = keysChanges,
             visitorsChanges = visitorsChanges,
             maintenanceChanges = maintenanceChanges,
+            workOrdersChanges = workOrdersChanges,
             sportsChanges = sportsChanges,
             otherChanges = otherChanges,
             actorCounts = actorCounts,

@@ -51,6 +51,7 @@ import com.example.ui.components.RecordSyncBadge
 import com.example.ui.components.SensitiveMasking
 import com.example.ui.components.SpringButton
 import com.example.ui.components.SpringOutlinedButton
+import com.example.ui.components.TenantDossierAggregator
 import com.example.ui.theme.OpsAmber
 import com.example.ui.theme.OpsAmberDeep
 import com.example.ui.theme.OpsBorder
@@ -95,6 +96,9 @@ internal fun KeyEntrySummaryView(
     val unitCode = normalizeSpareUnitCode(entry.flatUnitLocation)
     val officeStock = spareKeys.firstOrNull { it.unitCode == unitCode }?.officeKeyCount
     val fieldPolicy = KeyWorkflowRules.buildFieldPolicy(entry.status, entry.purpose, entry.status)
+    val entryTCodes = remember(entry) {
+        TenantDossierAggregator.extractTCodes(entry.issuedTo, entry.qidOrNote, entry.remarks)
+    }
     val linkedWo = remember(entry, workOrders) {
         WorkOrderLinker.findLinkedWorkOrderForKey(entry, workOrders)
     }
@@ -225,6 +229,13 @@ internal fun KeyEntrySummaryView(
                             label = entry.keyCardType.uppercase(),
                             containerColor = OpsConsole,
                             contentColor = OpsCyan
+                        )
+                    }
+                    if (entryTCodes.isNotEmpty()) {
+                        OpsStatusPill(
+                            label = "T-CODE: ${entryTCodes.joinToString(", ")}",
+                            containerColor = OpsAmberDeep,
+                            contentColor = OpsAmber
                         )
                     }
                     if (officeStock != null) {
@@ -363,12 +374,18 @@ internal fun KeyEntrySummaryView(
                         value = entry.qidOrNote.ifBlank { "-" }
                     )
                 }
+                if (entryTCodes.isNotEmpty()) {
+                    SummaryDetailRow(
+                        label = "Tenant T-Code",
+                        value = entryTCodes.joinToString(", ")
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     SummaryDetailRow(
-                        label = "Issued By",
+                        label = fieldPolicy.issuedByLabel.substringBefore(" ("),
                         value = entry.issuedBy.ifBlank { "-" },
                         modifier = Modifier.weight(1f)
                     )

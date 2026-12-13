@@ -552,7 +552,7 @@ fun DailyRoutineChecklistCard(
         "Enter prior-day Padel & Football sheets (07:40 AM)",
         "Verify open unreturned keys",
         "Confirm daily PM Visitors & Apartment Viewings",
-        "Review open Maintenance Work Orders"
+        "Review open Maintenance & Work Orders"
     )
     val reducedMotion = LocalReducedMotion.current
     val mask = reminder?.checklistMask ?: 0

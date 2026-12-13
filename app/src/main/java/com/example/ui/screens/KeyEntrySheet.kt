@@ -98,6 +98,7 @@ import com.example.ui.components.OpsSuggestionBar
 import com.example.ui.components.OpsSuggestionEngine
 import com.example.ui.components.SpringButton
 import com.example.ui.components.SpringOutlinedButton
+import com.example.ui.components.TenantDossierAggregator
 import com.example.ui.components.springPressScale
 import com.example.ui.theme.LocalReducedMotion
 import com.example.ui.theme.OpsAmber
@@ -154,7 +155,21 @@ internal fun KeyEditBottomSheet(
         mutableStateOf(OpsSuggestionEngine.formatIssuedByWithMrCaps(initial.issuedBy.ifBlank { operatorLabel }))
     }
     var issuedTo by remember(initial.si) { mutableStateOf(OpsSuggestionEngine.toUpperCaps(initial.issuedTo)) }
-    var qid by remember(initial.si) { mutableStateOf(OpsSuggestionEngine.toUpperCaps(initial.qidOrNote)) }
+    val initialExtractedTCode = remember(initial.si) {
+        TenantDossierAggregator.extractTCodes(initial.qidOrNote, initial.issuedTo, initial.remarks).firstOrNull().orEmpty()
+    }
+    var tCode by remember(initial.si) { mutableStateOf(initialExtractedTCode) }
+    var qid by remember(initial.si) {
+        val rawQid = OpsSuggestionEngine.toUpperCaps(initial.qidOrNote)
+        val stripped = if (initialExtractedTCode.isBlank()) rawQid else {
+            rawQid.replace(Regex("(?i)\\b${Regex.escape(initialExtractedTCode)}\\b"), "")
+                .replace(Regex("\\s*[•|/]+\\s*$"), "")
+                .replace(Regex("^\\s*[•|/]+\\s*"), "")
+                .replace(Regex("\\s*[•|/]{2,}\\s*"), " • ")
+                .trim()
+        }
+        mutableStateOf(stripped)
+    }
     var dateOut by remember(initial.si) { mutableStateOf(OpsDateTime.formatForDisplay(initial.dateOut)) }
     var timeOut by remember(initial.si) { mutableStateOf(OpsDateTime.formatTimeAmPm(initial.timeOut)) }
     var dateIn by remember(initial.si) { mutableStateOf(OpsDateTime.formatForDisplay(initial.dateIn)) }
@@ -278,6 +293,30 @@ internal fun KeyEditBottomSheet(
             }
         } else emptyList()
     }
+    val tCodeSuggestions by produceState<List<String>>(
+        initialValue = emptyList(),
+        suggestionsEnabled,
+        focusedField,
+        tCode,
+        flat,
+        allKeys
+    ) {
+        value = if (suggestionsEnabled && focusedField == "TCODE") {
+            withContext(Dispatchers.Default) {
+                val flatNorm = normalizeSpareUnitCode(flat)
+                val qNorm = tCode.trim().uppercase()
+                val sameFlatCodes = allKeys
+                    .filter { flatNorm.isNotBlank() && normalizeSpareUnitCode(it.flatUnitLocation) == flatNorm }
+                    .flatMap { TenantDossierAggregator.extractTCodes(it.qidOrNote, it.issuedTo, it.remarks) }
+                val allCodes = allKeys
+                    .flatMap { TenantDossierAggregator.extractTCodes(it.qidOrNote, it.issuedTo, it.remarks) }
+                (sameFlatCodes + allCodes)
+                    .distinct()
+                    .filter { qNorm.isBlank() || it.contains(qNorm) }
+                    .take(6)
+            }
+        } else emptyList()
+    }
     val remarksSuggestions by produceState<List<String>>(
         initialValue = emptyList(),
         suggestionsEnabled,
@@ -376,6 +415,7 @@ internal fun KeyEditBottomSheet(
         issuedBy.trim().length <= 80 &&
         issuedTo.trim().length <= 80 &&
         qid.trim().length <= 80 &&
+        tCode.trim().length <= 24 &&
         returnedBy.trim().length <= 80 &&
         remarks.trim().length <= 240
 
@@ -388,7 +428,8 @@ internal fun KeyEditBottomSheet(
         timeIn = timeIn,
         timeInValid = timeInValid,
         returnedBy = returnedBy,
-        statusKnown = statusKnown
+        statusKnown = statusKnown,
+        tCode = tCode
     )
     val recommendedTips = fieldPolicy.recommendedItems(keyType = keyType, purpose = purpose, qid = qid)
 
@@ -708,11 +749,11 @@ internal fun KeyEditBottomSheet(
                             )
                         }
 
-                        // Issued By
+                        // Key Issued By
                         OutlinedTextField(
                             value = issuedBy,
                             onValueChange = { issuedBy = OpsSuggestionEngine.onIssuedByInputChange(issuedBy, it) },
-                            label = { Text("Issued By (MR. NAME in CAPS, max 80)") },
+                            label = { Text(fieldPolicy.issuedByLabel) },
                             placeholder = { Text("MR. CHARLES") },
                             isError = issuedBy.trim().length > 80,
                             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
@@ -777,6 +818,41 @@ internal fun KeyEditBottomSheet(
                                     containerColor = OpsCyanDeep,
                                     contentColor = OpsCyan,
                                     modifier = Modifier.testTag("key_qid_needed_badge")
+                                )
+                            }
+                        }
+
+                        if (fieldPolicy.showTCodeField) {
+                            OutlinedTextField(
+                                value = tCode,
+                                onValueChange = { next ->
+                                    tCode = OpsSuggestionEngine.toUpperCaps(next).replace(" ", "")
+                                },
+                                label = {
+                                    Text(
+                                        if (fieldPolicy.requireTCode) "Tenant T-Code * (e.g. T-0066123)"
+                                        else "Tenant T-Code (e.g. T-0066123)"
+                                    )
+                                },
+                                placeholder = { Text("T-0066123") },
+                                isError = tCode.trim().length > 24,
+                                colors = highlightedBorderColors(
+                                    highlight = fieldPolicy.requireTCode && tCode.trim().isEmpty(),
+                                    accent = OpsAmber
+                                ),
+                                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { if (it.isFocused) focusedField = "TCODE" }
+                                    .testTag("key_tcode_input")
+                            )
+                            if (focusedField == "TCODE") {
+                                OpsSuggestionBar(
+                                    suggestions = tCodeSuggestions,
+                                    label = "Tenant T-Code Suggestions",
+                                    onSelect = { tCode = it },
+                                    testTagPrefix = "key_tcode_suggestion"
                                 )
                             }
                         }
@@ -1104,6 +1180,18 @@ internal fun KeyEditBottomSheet(
                                     val cleanIssuedBy = issuedBy.trim().let { raw ->
                                         if (raw.equals("MR.", ignoreCase = true) || raw.equals("MR", ignoreCase = true)) "" else raw
                                     }
+                                    val formattedTCode = if (fieldPolicy.showTCodeField) {
+                                        KeyWorkflowRules.normalizeTCodeInput(tCode)
+                                    } else {
+                                        ""
+                                    }
+                                    val cleanQid = qid.trim()
+                                    val combinedQidOrNote = buildList {
+                                        if (cleanQid.isNotBlank()) add(cleanQid)
+                                        if (formattedTCode.isNotBlank() && !cleanQid.contains(formattedTCode, ignoreCase = true)) {
+                                            add(formattedTCode)
+                                        }
+                                    }.joinToString(" • ").take(80)
                                     onSave(
                                         initial.copy(
                                             flatUnitLocation = flat.trim(),
@@ -1112,7 +1200,7 @@ internal fun KeyEditBottomSheet(
                                             workOrderNumber = WorkOrderNumberNormalizer.normalize(workOrderNumber),
                                             issuedBy = cleanIssuedBy,
                                             issuedTo = issuedTo.trim(),
-                                            qidOrNote = qid.trim(),
+                                            qidOrNote = combinedQidOrNote,
                                             dateOut = parsedDateOut.value,
                                             timeOut = timeOut.trim(),
                                             dateIn = if (dateIn.isBlank()) "" else parsedDateIn.value,

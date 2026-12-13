@@ -520,7 +520,7 @@ fun VisitorsMaintenanceScreen(
                         if (canEditRecords) {
                             OpsBubbleChip(
                                 title = "Import .xlsx",
-                                subtitle = "Visitors & WO sheet",
+                                subtitle = "Visitors & Maint sheet",
                                 icon = Icons.Filled.UploadFile,
                                 accentColor = OpsAmber,
                                 onClick = { onOpenLiveIngest(IngestTarget.VISITORS) },
@@ -699,7 +699,7 @@ fun VisitorsMaintenanceScreen(
                             if (canEditRecords) {
                                 OpsBubbleChip(
                                     title = "Import .xlsx",
-                                    subtitle = "Update WO log",
+                                    subtitle = "Update Maint log",
                                     icon = Icons.Filled.UploadFile,
                                     accentColor = OpsAmber,
                                     onClick = { onOpenLiveIngest(IngestTarget.MAINTENANCE) },
@@ -708,7 +708,7 @@ fun VisitorsMaintenanceScreen(
                             }
                             OpsBubbleChip(
                                 title = "Export CSV",
-                                subtitle = "${maintenance.size} work orders",
+                                subtitle = "${maintenance.size} requests",
                                 icon = Icons.Filled.Download,
                                 accentColor = OpsCyan,
                                 onClick = onExportMaintenanceCsv,

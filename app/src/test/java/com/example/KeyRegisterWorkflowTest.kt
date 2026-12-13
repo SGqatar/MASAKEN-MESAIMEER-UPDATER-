@@ -49,9 +49,15 @@ class KeyRegisterWorkflowTest {
             initialStatus = KeyStatus.NOT_YET_RETURNED
         )
         assertFalse(viewingPolicy.showReturnSection)
-        assertTrue(viewingPolicy.highlightQidForPurpose)
-        assertEquals("QID / Mobile for Viewing", viewingPolicy.qidNeededTag)
-        assertTrue(viewingPolicy.issuedToLabel.contains("Visitor / Broker"))
+        assertFalse(viewingPolicy.highlightQidForPurpose)
+        assertEquals(null, viewingPolicy.qidNeededTag)
+        assertTrue(viewingPolicy.issuedByLabel.contains("Key Issued By"))
+        assertTrue(viewingPolicy.issuedToLabel.contains("Key Issued To"))
+        assertFalse(viewingPolicy.showTCodeField)
+
+        assertEquals("T-0066123", KeyWorkflowRules.normalizeTCodeInput("0066123"))
+        assertEquals("T-0066123", KeyWorkflowRules.normalizeTCodeInput("t0066123"))
+        assertEquals("T-0066123", KeyWorkflowRules.normalizeTCodeInput("T-0066123"))
 
         val moveInPolicy = KeyWorkflowRules.buildFieldPolicy(
             status = KeyStatus.ISSUED_TO_TENANT,
@@ -61,6 +67,22 @@ class KeyRegisterWorkflowTest {
         assertFalse(moveInPolicy.showReturnSection)
         assertTrue(moveInPolicy.highlightQidForPurpose)
         assertTrue(moveInPolicy.issuedToLabel.contains("New Tenant"))
+        assertTrue(moveInPolicy.showTCodeField)
+        assertTrue(moveInPolicy.requireTCode)
+        assertTrue(
+            moveInPolicy.missingRequiredItems(
+                flat = "M-A01-01",
+                issuedTo = "MR. ALI",
+                dateOutValid = true,
+                dateIn = "",
+                dateInValid = true,
+                timeIn = "",
+                timeInValid = true,
+                returnedBy = "",
+                statusKnown = true,
+                tCode = ""
+            ).contains("T-Code")
+        )
 
         val moveOutPolicy = KeyWorkflowRules.buildFieldPolicy(
             status = KeyStatus.MOVE_OUT,
@@ -70,6 +92,22 @@ class KeyRegisterWorkflowTest {
         assertTrue(moveOutPolicy.showReturnSection)
         assertFalse(moveOutPolicy.requireReturnDetailsToSave)
         assertTrue(moveOutPolicy.modeBadge.contains("TENANT LEAVING"))
+        assertTrue(moveOutPolicy.showTCodeField)
+        assertTrue(moveOutPolicy.requireTCode)
+        assertTrue(
+            moveOutPolicy.missingRequiredItems(
+                flat = "M-A01-01",
+                issuedTo = "MR. ALI",
+                dateOutValid = true,
+                dateIn = "",
+                dateInValid = true,
+                timeIn = "",
+                timeInValid = true,
+                returnedBy = "",
+                statusKnown = true,
+                tCode = ""
+            ).contains("T-Code")
+        )
 
         val refurbPolicy = KeyWorkflowRules.buildFieldPolicy(
             status = KeyStatus.NOT_YET_RETURNED,
@@ -149,19 +187,27 @@ class KeyRegisterWorkflowTest {
         // Return section hidden while issuing
         composeRule.onNodeWithTag("key_return_section").assertDoesNotExist()
 
-        // Tap Viewing preset -> highlights QID/Mobile needed badge
+        // Tap Viewing preset -> uses Key Issued By & Key Issued To with no Visitor Name or QID needed nag
         composeRule.onNodeWithTag("purpose_quick_viewing").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("key_qid_needed_badge").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("key_qid_needed_badge").assertDoesNotExist()
+        composeRule.onNodeWithText("Key Issued By (MR. NAME in CAPS, max 80)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Key Issued To (required, max 80)").performScrollTo().assertIsDisplayed()
+
+        // Tap Move-In preset -> shows dedicated T-Code field
+        composeRule.onNodeWithTag("purpose_quick_move_in").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("key_tcode_input").performScrollTo().assertIsDisplayed()
 
         // Tap Refurbishment preset -> adapts badge for Contractor / Work Order
         composeRule.onNodeWithTag("purpose_quick_refurbishment").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("key_qid_needed_badge").performScrollTo().assertIsDisplayed()
 
-        // Tap Move Out (Tenant leaving) -> reveals Return & Settlement + Office Spare stock
+        // Tap Move Out (Tenant leaving) -> shows T-Code field, Return & Settlement + Office Spare stock
         composeRule.onNodeWithTag("key_status_card_move_out").performScrollTo().performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("key_tcode_input").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("key_return_section").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("key_sheet_spare_card").performScrollTo().assertIsDisplayed()
 

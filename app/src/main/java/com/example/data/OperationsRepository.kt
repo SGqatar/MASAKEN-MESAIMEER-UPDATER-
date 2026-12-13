@@ -22,6 +22,7 @@ import com.example.data.db.WorkOrderCategory
 import com.example.data.db.WorkOrderEntity
 import com.example.data.db.WorkOrderNumberNormalizer
 import com.example.data.db.WorkOrderReps
+import com.example.data.db.WorkOrderStatusHelper
 import com.example.data.db.normalizeSpareUnitCode
 import com.example.data.db.sortedWithLatestDateFirst
 import com.example.data.sync.ImportedWorkbookBundle
@@ -983,64 +984,65 @@ class OperationsRepository(
     suspend fun saveWorkOrder(item: WorkOrderEntity): WorkOrderEntity = withContext(Dispatchers.IO) {
         val (uid, label) = currentActor()
         val now = OpsDateTime.nowMillis()
-        val dateRes = OpsDateTime.parseFormDateToIso(item.requestDate)
-        val pmDateRes = if (item.pmSignedDate.isNotBlank()) OpsDateTime.parseFormDateToIso(item.pmSignedDate) else null
-        val tenantDateRes = if (item.tenantSignedDate.isNotBlank()) OpsDateTime.parseFormDateToIso(item.tenantSignedDate) else null
-        val handedDateRes = if (item.handedOverDate.isNotBlank()) OpsDateTime.parseFormDateToIso(item.handedOverDate) else null
-        val normalizedWo = WorkOrderNumberNormalizer.normalize(item.workOrderNumber)
-        val normalizedPmRep = WorkOrderReps.canonicalPmRep(item.pmRepName).ifBlank { WorkOrderReps.MR_SHAJITH }
-        val normalizedHandedTo = item.handedToName.trim().uppercase(java.util.Locale.US).ifBlank { WorkOrderReps.MR_SANDEEP }
-        val cleanCategory = item.category.trim().ifBlank {
-            WorkOrderCategory.inferFromText(item.description, item.remarks)
+        val completedItem = WorkOrderStatusHelper.applyClosedCompletion(item)
+        val dateRes = OpsDateTime.parseFormDateToIso(completedItem.requestDate)
+        val pmDateRes = if (completedItem.pmSignedDate.isNotBlank()) OpsDateTime.parseFormDateToIso(completedItem.pmSignedDate) else null
+        val tenantDateRes = if (completedItem.tenantSignedDate.isNotBlank()) OpsDateTime.parseFormDateToIso(completedItem.tenantSignedDate) else null
+        val handedDateRes = if (completedItem.handedOverDate.isNotBlank()) OpsDateTime.parseFormDateToIso(completedItem.handedOverDate) else null
+        val normalizedWo = WorkOrderNumberNormalizer.normalize(completedItem.workOrderNumber)
+        val normalizedPmRep = WorkOrderReps.canonicalPmRep(completedItem.pmRepName).ifBlank { WorkOrderReps.MR_SHAJITH }
+        val normalizedHandedTo = completedItem.handedToName.trim().uppercase(java.util.Locale.US).ifBlank { WorkOrderReps.MR_SANDEEP }
+        val cleanCategory = completedItem.category.trim().ifBlank {
+            WorkOrderCategory.inferFromText(completedItem.description, completedItem.remarks)
         }
         lateinit var saved: WorkOrderEntity
         db.withTransaction {
-            val existingBySn = if (item.sn > 0) db.workOrderDao().getBySnIncludingDeleted(item.sn) else null
+            val existingBySn = if (completedItem.sn > 0) db.workOrderDao().getBySnIncludingDeleted(completedItem.sn) else null
             val existingByWo = if (existingBySn == null && normalizedWo.isNotBlank()) {
                 db.workOrderDao().getByWorkOrderNumberIncludingDeleted(normalizedWo)
             } else {
                 null
             }
             val existing = existingBySn ?: existingByWo
-            val finalSn = existing?.sn ?: if (item.sn <= 0) db.workOrderDao().getMaxSn() + 1 else item.sn
+            val finalSn = existing?.sn ?: if (completedItem.sn <= 0) db.workOrderDao().getMaxSn() + 1 else completedItem.sn
             val todayIso = OpsDateTime.todayIso(now)
-            val clean = item.copy(
+            val clean = completedItem.copy(
                 sn = finalSn,
                 workOrderNumber = normalizedWo,
                 requestDate = dateRes.value.ifBlank { todayIso },
                 category = cleanCategory,
-                flatUnitLocation = item.flatUnitLocation.trim().take(80),
-                tenantName = item.tenantName.trim().take(160),
-                phoneNumber = item.phoneNumber.trim().take(40),
-                qidNumber = item.qidNumber.trim().take(40),
-                description = item.description.trim().take(1000),
-                requestedVia = item.requestedVia.trim().ifBlank { "Waseef Landline" }.take(80),
+                flatUnitLocation = completedItem.flatUnitLocation.trim().take(80),
+                tenantName = completedItem.tenantName.trim().take(160),
+                phoneNumber = completedItem.phoneNumber.trim().take(40),
+                qidNumber = completedItem.qidNumber.trim().take(40),
+                description = completedItem.description.trim().take(1000),
+                requestedVia = completedItem.requestedVia.trim().ifBlank { "Waseef Landline" }.take(80),
                 pmRepName = normalizedPmRep.take(80),
                 pmSignedDate = when {
-                    !item.pmSigned -> ""
+                    !completedItem.pmSigned -> ""
                     pmDateRes != null && pmDateRes.isIso -> pmDateRes.value
-                    item.pmSignedDate.isNotBlank() -> item.pmSignedDate.trim().take(40)
+                    completedItem.pmSignedDate.isNotBlank() -> completedItem.pmSignedDate.trim().take(40)
                     else -> todayIso
                 },
                 tenantSignedDate = when {
-                    !item.tenantSigned -> ""
+                    !completedItem.tenantSigned -> ""
                     tenantDateRes != null && tenantDateRes.isIso -> tenantDateRes.value
-                    item.tenantSignedDate.isNotBlank() -> item.tenantSignedDate.trim().take(40)
+                    completedItem.tenantSignedDate.isNotBlank() -> completedItem.tenantSignedDate.trim().take(40)
                     else -> todayIso
                 },
                 handedToName = normalizedHandedTo.take(80),
                 handedOverDate = when {
-                    !item.handedOver -> ""
+                    !completedItem.handedOver -> ""
                     handedDateRes != null && handedDateRes.isIso -> handedDateRes.value
-                    item.handedOverDate.isNotBlank() -> item.handedOverDate.trim().take(40)
+                    completedItem.handedOverDate.isNotBlank() -> completedItem.handedOverDate.trim().take(40)
                     else -> todayIso
                 },
-                remarks = item.remarks.trim().take(500),
+                remarks = completedItem.remarks.trim().take(500),
                 dateNeedsReview = dateRes.needsReview ||
                     (pmDateRes?.needsReview == true) ||
                     (tenantDateRes?.needsReview == true) ||
                     (handedDateRes?.needsReview == true),
-                needsReview = item.needsReview || normalizedWo.isBlank(),
+                needsReview = completedItem.needsReview || normalizedWo.isBlank(),
                 createdAtMillis = existing?.createdAtMillis?.takeIf { it > 0L } ?: now,
                 updatedAtMillis = now,
                 updatedBy = label,
@@ -1601,7 +1603,8 @@ class OperationsRepository(
             }
 
             var nextWorkOrderSn = db.workOrderDao().getMaxSn() + 1
-            bundle.workOrders.forEach { rawWo ->
+            bundle.workOrders.forEach { unnormalizedWo ->
+                val rawWo = WorkOrderStatusHelper.applyClosedCompletion(unnormalizedWo)
                 val normalizedWo = WorkOrderNumberNormalizer.normalize(rawWo.workOrderNumber)
                 val existing = when {
                     rawWo.sn > 0 -> db.workOrderDao().getBySnIncludingDeleted(rawWo.sn)
@@ -1613,6 +1616,7 @@ class OperationsRepository(
                 val pmDateRes = if (rawWo.pmSignedDate.isNotBlank()) OpsDateTime.parseFormDateToIso(rawWo.pmSignedDate) else null
                 val tenantDateRes = if (rawWo.tenantSignedDate.isNotBlank()) OpsDateTime.parseFormDateToIso(rawWo.tenantSignedDate) else null
                 val handedDateRes = if (rawWo.handedOverDate.isNotBlank()) OpsDateTime.parseFormDateToIso(rawWo.handedOverDate) else null
+                val fallbackDate = if (dateRes.isIso) dateRes.value else ""
                 val clean = rawWo.copy(
                     sn = assignedSn,
                     workOrderNumber = normalizedWo,
@@ -1627,10 +1631,25 @@ class OperationsRepository(
                     description = rawWo.description.trim().take(1000),
                     requestedVia = rawWo.requestedVia.trim().ifBlank { "Waseef Landline" }.take(80),
                     pmRepName = WorkOrderReps.canonicalPmRep(rawWo.pmRepName).ifBlank { WorkOrderReps.MR_SHAJITH }.take(80),
-                    pmSignedDate = if (rawWo.pmSigned && pmDateRes?.isIso == true) pmDateRes.value else rawWo.pmSignedDate.trim().take(40),
-                    tenantSignedDate = if (rawWo.tenantSigned && tenantDateRes?.isIso == true) tenantDateRes.value else rawWo.tenantSignedDate.trim().take(40),
+                    pmSignedDate = when {
+                        !rawWo.pmSigned -> ""
+                        pmDateRes?.isIso == true -> pmDateRes.value
+                        rawWo.pmSignedDate.isNotBlank() -> rawWo.pmSignedDate.trim().take(40)
+                        else -> fallbackDate
+                    },
+                    tenantSignedDate = when {
+                        !rawWo.tenantSigned -> ""
+                        tenantDateRes?.isIso == true -> tenantDateRes.value
+                        rawWo.tenantSignedDate.isNotBlank() -> rawWo.tenantSignedDate.trim().take(40)
+                        else -> fallbackDate
+                    },
                     handedToName = rawWo.handedToName.trim().uppercase(java.util.Locale.US).ifBlank { WorkOrderReps.MR_SANDEEP }.take(80),
-                    handedOverDate = if (rawWo.handedOver && handedDateRes?.isIso == true) handedDateRes.value else rawWo.handedOverDate.trim().take(40),
+                    handedOverDate = when {
+                        !rawWo.handedOver -> ""
+                        handedDateRes?.isIso == true -> handedDateRes.value
+                        rawWo.handedOverDate.isNotBlank() -> rawWo.handedOverDate.trim().take(40)
+                        else -> fallbackDate
+                    },
                     remarks = rawWo.remarks.trim().take(500),
                     dateNeedsReview = dateRes.needsReview,
                     needsReview = rawWo.needsReview || normalizedWo.isBlank(),

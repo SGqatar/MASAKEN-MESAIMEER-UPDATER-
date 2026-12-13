@@ -3,6 +3,8 @@ package com.example.data.ai
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -12,12 +14,19 @@ import com.example.data.sync.LocalFolderArchiveManager
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -27,6 +36,17 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 private const val TAG = "BookingParserService"
+private const val PRIMARY_MODEL = "gemini-4-hydrogen"
+private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+private val BOOKING_TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val BOOKING_NON_TRANSIENT_HTTP_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val BOOKING_TRANSIENT_PHRASES = listOf(
+    "unavailable", "overloaded", "high demand", "resource exhausted",
+    "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded"
+)
 
 data class ParsedBookingDraft(
     val sport: String = "",
@@ -64,22 +84,54 @@ class BookingParserService(private val context: Context) {
         )
     }
 
-    @Volatile
-    private var cachedVisionModel: Pair<String, GenerativeModel>? = null
+    private fun bookingVisionConfig(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = bookingSchema
+        maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+        }
+    }
 
-    private fun currentVisionModel(): GenerativeModel {
-        val modelName = AiModelConfig.currentModelName()
-        val existing = cachedVisionModel
-        if (existing != null && existing.first == modelName) return existing.second
-        val created = Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = bookingSchema
-            }
+    private val primaryVisionModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = PRIMARY_MODEL,
+            generationConfig = bookingVisionConfig(ThinkingLevel.LOW)
         )
-        cachedVisionModel = modelName to created
-        return created
+    }
+
+    private val fallbackVisionModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = FALLBACK_MODEL,
+            generationConfig = bookingVisionConfig(ThinkingLevel.MINIMAL)
+        )
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val msg = e.message.orEmpty().lowercase(Locale.US)
+            if ("app check" in msg || BOOKING_NON_TRANSIENT_HTTP_REGEX.containsMatchIn(msg)) return false
+            return BOOKING_TRANSIENT_HTTP_REGEX.containsMatchIn(msg) ||
+                BOOKING_TRANSIENT_PHRASES.any { it in msg }
+        }
+        return false
+    }
+
+    private suspend fun <T> runWithFallback(block: suspend (GenerativeModel) -> T): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryVisionModel) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary booking vision model timed out after ${PRIMARY_TIMEOUT_MS}ms; failing over", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) throw e
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary booking vision model transient error; failing over", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackVisionModel) }
     }
 
     fun isOnline(): Boolean {
@@ -90,31 +142,72 @@ class BookingParserService(private val context: Context) {
     }
 
     suspend fun savePickedPhotoLocally(uri: Uri): String? = withContext(Dispatchers.IO) {
+        val tempDir = File(context.cacheDir, "picked_tmp").apply { mkdirs() }
+        val tempFile = File(tempDir, "booking_pick_${System.currentTimeMillis()}_${(100..999).random()}.tmp")
         try {
-            val dir = File(context.filesDir, "attachments").apply { mkdirs() }
-            val outFile = File(dir, "booking_${System.currentTimeMillis()}.jpg")
+            // Buffer once in single pass so Photo Picker / cloud DocumentsProvider URIs never fail on second open
+            val maxBytes = 35L * 1024L * 1024L
+            var totalBytes = 0L
+            val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tempFile).use { out ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        totalBytes += read
+                        if (totalBytes > maxBytes) return@withContext null
+                        out.write(buf, 0, read)
+                    }
+                }
+                totalBytes > 0L
+            } ?: false
+            if (!copied || !tempFile.exists() || tempFile.length() <= 0L) return@withContext null
+
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                BitmapFactory.decodeStream(input, null, bounds)
-            } ?: return@withContext null
+            BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = LocalFolderArchiveManager.calculateInSampleSize(bounds.outWidth, bounds.outHeight, 1600)
             }
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                val rawBitmap = BitmapFactory.decodeStream(input, null, opts) ?: return@withContext null
-                val scaled = scaleDownIfNeeded(rawBitmap, 1600)
-                FileOutputStream(outFile).use { fos ->
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 86, fos)
+            val decoded = BitmapFactory.decodeFile(tempFile.absolutePath, opts) ?: return@withContext null
+            val rotationDegrees = runCatching {
+                when (ExifInterface(tempFile.absolutePath).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
                 }
-                if (scaled !== rawBitmap) rawBitmap.recycle()
-                scaled.recycle()
-            } ?: return@withContext null
+            }.getOrDefault(0f)
+
+            val oriented = if (rotationDegrees != 0f) {
+                val matrix = Matrix().apply { postRotate(rotationDegrees) }
+                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+
+            val scaled = scaleDownIfNeeded(oriented, 1600)
+            val dir = File(context.filesDir, "attachments").apply { mkdirs() }
+            val outFile = File(dir, "booking_${System.currentTimeMillis()}_${(100..999).random()}.jpg")
+            FileOutputStream(outFile).use { fos ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 86, fos)
+            }
+            if (scaled !== oriented) oriented.recycle()
+            scaled.recycle()
             outFile.absolutePath
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed saving picked booking photo", e)
             null
+        } finally {
+            runCatching { tempFile.delete() }
         }
     }
 
@@ -239,16 +332,20 @@ class BookingParserService(private val context: Context) {
                 }
             }
 
-            val activeVisionModel = currentVisionModel()
-            val response = withTimeout(60_000L) {
-                activeVisionModel.generateContent(
+            val jsonText = runWithFallback { model ->
+                val sb = StringBuilder()
+                model.generateContentStream(
                     content {
                         image(scaledBitmap)
                         text(prompt)
                     }
-                )
+                ).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) sb.append(delta)
+                }
+                sb.toString()
             }
-            val jsonText = response.text ?: throw IllegalStateException("Gemini returned an empty response.")
+            if (jsonText.isBlank()) throw IllegalStateException("Gemini returned an empty response.")
             val json = JSONObject(jsonText)
             val sport = json.optString("sport", "").trim().uppercase(Locale.ROOT).let {
                 if (it == "FOOTBALL" || it == "PADEL") it else ""
@@ -282,7 +379,7 @@ class BookingParserService(private val context: Context) {
             Result.success(draft)
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Gemini Vision extraction timed out", e)
-            Result.failure(IllegalStateException("Gemini Vision timed out after 60 seconds. Please retry or edit fields manually."))
+            Result.failure(IllegalStateException("Gemini Vision timed out. Please retry or edit fields manually."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

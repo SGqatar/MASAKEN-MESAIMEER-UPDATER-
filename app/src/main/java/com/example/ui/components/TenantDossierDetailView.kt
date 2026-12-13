@@ -350,9 +350,9 @@ fun TenantDossierDetailView(
                         if (idx > 0) HorizontalDivider(color = OpsBorder, modifier = Modifier.padding(vertical = 4.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "${wo.workOrderNumber.ifBlank { "SN ${wo.sn}" }} • ${wo.category.ifBlank { WorkOrderCategory.OTHER }} • ${OpsDateTime.formatForDisplay(wo.requestDate)}",
+                                text = "${wo.workOrderNumber.ifBlank { "SN ${wo.sn}" }} • ${wo.category.ifBlank { WorkOrderCategory.OTHER }} • ${OpsDateTime.formatForDisplay(wo.requestDate)} • ${wo.lifecycleStage.label}",
                                 style = MaterialTheme.typography.labelLarge.copy(fontFamily = OpsTabularFontFamily),
-                                color = OpsAmber
+                                color = if (wo.isClosed) OpsEmerald else OpsAmber
                             )
                             if (wo.tenantName.isNotBlank()) DossierFieldRow("Tenant", wo.tenantName)
                             DossierFieldRow("Description", wo.description.ifBlank { "-" })
@@ -374,7 +374,7 @@ fun TenantDossierDetailView(
                             DossierFieldRow(
                                 "Approval Flow",
                                 "$pmSignText  |  $tenantSignText  |  $handoverText",
-                                highlightColor = if (wo.handedOver && wo.tenantSigned) OpsEmerald else OpsAmber
+                                highlightColor = if (wo.isClosed) OpsEmerald else OpsAmber
                             )
                             if (wo.phoneNumber.isNotBlank()) {
                                 MaskedSensitiveText(

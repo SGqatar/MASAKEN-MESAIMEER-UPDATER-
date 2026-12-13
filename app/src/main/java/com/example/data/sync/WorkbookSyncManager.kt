@@ -20,6 +20,7 @@ import com.example.data.db.WorkOrderCategory
 import com.example.data.db.WorkOrderEntity
 import com.example.data.db.WorkOrderNumberNormalizer
 import com.example.data.db.WorkOrderReps
+import com.example.data.db.WorkOrderStatusHelper
 import com.example.data.db.normalizeSpareUnitCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -267,7 +268,7 @@ class WorkbookSyncManager(
                         }
                     }
                     "work_orders" -> {
-                        appendLine("SN,WO No.,Date,Category,Flat / Unit,Tenant Name,Phone,QID,Description,Requested Via,PM Rep,PM Signed,PM Sign Date,Tenant Signed,Tenant Sign Date,Handed To,Handed Over,Handover Date,Remarks")
+                        appendLine("SN,WO No.,Date,Category,Flat / Unit,Tenant Name,Phone,QID,Description,Requested Via,PM Rep,PM Signed,PM Sign Date,Tenant Signed,Tenant Sign Date,Handed To,Handed Over,Handover Date,Status,Remarks")
                         db.workOrderDao().getAllOnce().sortedBy { it.sn }.forEach { wo ->
                             appendLine(
                                 csvRow(
@@ -289,6 +290,7 @@ class WorkbookSyncManager(
                                     wo.handedToName,
                                     if (wo.handedOver) "YES" else "NO",
                                     OpsDateTime.formatForDisplay(wo.handedOverDate),
+                                    if (wo.isClosed) "DONE (CLOSED)" else wo.lifecycleStage.label.uppercase(Locale.US),
                                     wo.remarks
                                 )
                             )
@@ -769,7 +771,7 @@ class WorkbookSyncManager(
         sourceLabel: String,
         bundle: ImportedWorkbookBundle,
         targetHint: IngestTarget = IngestTarget.AUTO
-    ): ImportPreviewResult {
+    ): ImportPreviewResult = withContext(Dispatchers.Default) {
         val existingKeys = db.keyRegisterDao().getAllOnce().associateBy { it.si }
         val existingVisitors = db.visitorDayDao().getAllOnce().associateBy { it.dateIso }
         val existingMaintenance = db.maintenanceRequestDao().getAllOnce().associateBy { it.sn }
@@ -782,22 +784,30 @@ class WorkbookSyncManager(
         val existingSpareKeys = db.spareKeyDao().getAllOnce().associateBy { it.unitCode }
         val existingKahramaa = db.kahramaaDao().getAllOnce().associateBy { it.unitCode }
 
+        val maxDiffDetails = 400
         val diffEntries = mutableListOf<ImportDiffEntry>()
+        fun addDiff(kind: String, label: String, detail: String) {
+            if (diffEntries.size < maxDiffDetails) {
+                diffEntries.add(ImportDiffEntry(kind, label, detail))
+            }
+        }
+
         var newKeys = 0
         var changedKeys = 0
         var unchangedKeys = 0
         bundle.keys.forEach { k ->
             val old = existingKeys[k.si]
-            when {
-                old == null -> {
-                    newKeys++
-                    diffEntries.add(ImportDiffEntry("NEW", "Key SI ${k.si}", "${k.flatUnitLocation} • ${k.status}"))
-                }
-                keyDiffText(old, k) != null -> {
+            if (old == null) {
+                newKeys++
+                addDiff("NEW", "Key SI ${k.si}", "${k.flatUnitLocation} • ${k.status}")
+            } else {
+                val keyDiff = keyDiffText(old, k)
+                if (keyDiff != null) {
                     changedKeys++
-                    diffEntries.add(ImportDiffEntry("CHANGED", "Key SI ${k.si}", keyDiffText(old, k)!!))
+                    addDiff("CHANGED", "Key SI ${k.si}", keyDiff)
+                } else {
+                    unchangedKeys++
                 }
-                else -> unchangedKeys++
             }
         }
 
@@ -810,16 +820,14 @@ class WorkbookSyncManager(
             when {
                 old == null -> {
                     newVis++
-                    diffEntries.add(ImportDiffEntry("NEW", "Visitor ${v.displayDate}", "${v.visitorCount} visitors, ${v.viewingCount} viewings"))
+                    addDiff("NEW", "Visitor ${v.displayDate}", "${v.visitorCount} visitors, ${v.viewingCount} viewings")
                 }
                 old.visitorCount != v.visitorCount || old.viewingCount != v.viewingCount || old.flatDetails != v.flatDetails -> {
                     changedVis++
-                    diffEntries.add(
-                        ImportDiffEntry(
-                            "CHANGED",
-                            "Visitor ${v.displayDate}",
-                            "visitors ${old.visitorCount}->${v.visitorCount}, viewings ${old.viewingCount}->${v.viewingCount}"
-                        )
+                    addDiff(
+                        "CHANGED",
+                        "Visitor ${v.displayDate}",
+                        "visitors ${old.visitorCount}->${v.visitorCount}, viewings ${old.viewingCount}->${v.viewingCount}"
                     )
                 }
                 else -> unchangedVis++
@@ -834,7 +842,7 @@ class WorkbookSyncManager(
             when {
                 old == null -> {
                     newMaint++
-                    diffEntries.add(ImportDiffEntry("NEW", "Maint SN ${m.sn}", "${m.flatDetails} • ${m.workOrderNumber}"))
+                    addDiff("NEW", "Maint SN ${m.sn}", "${m.flatDetails} • ${m.workOrderNumber}")
                 }
                 old.workOrderNumber != m.workOrderNumber ||
                     old.requestDetails != m.requestDetails ||
@@ -843,7 +851,7 @@ class WorkbookSyncManager(
                     old.date != m.date ||
                     old.phoneNumber != m.phoneNumber -> {
                     changedMaint++
-                    diffEntries.add(ImportDiffEntry("CHANGED", "Maint SN ${m.sn}", "${m.flatDetails.ifBlank { old.flatDetails }} updated"))
+                    addDiff("CHANGED", "Maint SN ${m.sn}", "${m.flatDetails.ifBlank { old.flatDetails }} updated")
                 }
                 else -> unchangedMaint++
             }
@@ -852,7 +860,9 @@ class WorkbookSyncManager(
         var newSports = 0
         var changedSports = 0
         var unchangedSports = 0
-        val existingSportsList = existingSports.values.toList()
+        val existingSportsByDateAndSport = existingSports.values.groupBy {
+            OpsDateTime.parseFormDateToIso(it.date).value to it.sport.trim().uppercase(Locale.ROOT)
+        }
         bundle.sports.forEach { s ->
             val incomingMonth = OpsDateTime.monthKeyOf(s.date)
             val snCandidate = existingSports[s.sn]
@@ -862,10 +872,9 @@ class WorkbookSyncManager(
                 snCandidateMonth != null &&
                 snCandidateMonth != incomingMonth
             val old = if (collidesDifferentMonth) {
-                existingSportsList.firstOrNull { ex ->
-                    OpsDateTime.matchesDate(ex.date, s.date) &&
-                        ex.sport.equals(s.sport, ignoreCase = true) &&
-                        ex.name.trim().equals(s.name.trim(), ignoreCase = true) &&
+                val dateKey = OpsDateTime.parseFormDateToIso(s.date).value to s.sport.trim().uppercase(Locale.ROOT)
+                existingSportsByDateAndSport[dateKey].orEmpty().firstOrNull { ex ->
+                    ex.name.trim().equals(s.name.trim(), ignoreCase = true) &&
                         ex.unitDetails.trim().equals(s.unitDetails.trim(), ignoreCase = true) &&
                         ex.time.trim().equals(s.time.trim(), ignoreCase = true)
                 }
@@ -875,11 +884,11 @@ class WorkbookSyncManager(
             when {
                 old == null -> {
                     newSports++
-                    diffEntries.add(ImportDiffEntry("NEW", "${s.sport} ${OpsDateTime.formatForDisplay(s.date)}", "${s.name} • ${s.unitDetails} • ${s.durationPlayed}h"))
+                    addDiff("NEW", "${s.sport} ${OpsDateTime.formatForDisplay(s.date)}", "${s.name} • ${s.unitDetails} • ${s.durationPlayed}h")
                 }
                 old.sport != s.sport || !OpsDateTime.matchesDate(old.date, s.date) || old.time != s.time || old.durationPlayed != s.durationPlayed || old.name != s.name -> {
                     changedSports++
-                    diffEntries.add(ImportDiffEntry("CHANGED", "Sports SN ${s.sn}", "${old.sport}/${old.durationPlayed}h -> ${s.sport}/${s.durationPlayed}h"))
+                    addDiff("CHANGED", "Sports SN ${s.sn}", "${old.sport}/${old.durationPlayed}h -> ${s.sport}/${s.durationPlayed}h")
                 }
                 else -> unchangedSports++
             }
@@ -894,11 +903,11 @@ class WorkbookSyncManager(
             when {
                 old == null -> {
                     newSpare++
-                    diffEntries.add(ImportDiffEntry("NEW", "Spare Keys $cleanUnit", "${sp.officeKeyCount} key(s) in office"))
+                    addDiff("NEW", "Spare Keys $cleanUnit", "${sp.officeKeyCount} key(s) in office")
                 }
                 old.officeKeyCount != sp.officeKeyCount || old.notes != sp.notes -> {
                     changedSpare++
-                    diffEntries.add(ImportDiffEntry("CHANGED", "Spare Keys $cleanUnit", "office keys ${old.officeKeyCount}->${sp.officeKeyCount}"))
+                    addDiff("CHANGED", "Spare Keys $cleanUnit", "office keys ${old.officeKeyCount}->${sp.officeKeyCount}")
                 }
                 else -> unchangedSpare++
             }
@@ -913,12 +922,10 @@ class WorkbookSyncManager(
             when {
                 old == null -> {
                     newKahramaa++
-                    diffEntries.add(
-                        ImportDiffEntry(
-                            "NEW",
-                            "Kahramaa $cleanUnit",
-                            "KM ${km.kahramaaNumber.ifBlank { "-" }} • E ${km.electricityMeterNumber.ifBlank { "-" }} • W ${km.waterMeterNumber.ifBlank { "-" }}"
-                        )
+                    addDiff(
+                        "NEW",
+                        "Kahramaa $cleanUnit",
+                        "KM ${km.kahramaaNumber.ifBlank { "-" }} • E ${km.electricityMeterNumber.ifBlank { "-" }} • W ${km.waterMeterNumber.ifBlank { "-" }}"
                     )
                 }
                 old.kahramaaNumber != km.kahramaaNumber ||
@@ -928,12 +935,10 @@ class WorkbookSyncManager(
                     old.status != km.status ||
                     old.notes != km.notes -> {
                     changedKahramaa++
-                    diffEntries.add(
-                        ImportDiffEntry(
-                            "CHANGED",
-                            "Kahramaa $cleanUnit",
-                            "Meters / details updated (KM ${km.kahramaaNumber.ifBlank { old.kahramaaNumber.ifBlank { "-" } }})"
-                        )
+                    addDiff(
+                        "CHANGED",
+                        "Kahramaa $cleanUnit",
+                        "Meters / details updated (KM ${km.kahramaaNumber.ifBlank { old.kahramaaNumber.ifBlank { "-" } }})"
                     )
                 }
                 else -> unchangedKahramaa++
@@ -950,7 +955,7 @@ class WorkbookSyncManager(
             when {
                 old == null -> {
                     newWo++
-                    diffEntries.add(ImportDiffEntry("NEW", woTitle, "${wo.category} • ${wo.flatUnitLocation} • ${wo.lifecycleStage.label}"))
+                    addDiff("NEW", woTitle, "${wo.category} • ${wo.flatUnitLocation} • ${wo.lifecycleStage.label}")
                 }
                 old.workOrderNumber != normWo ||
                     old.category != wo.category ||
@@ -962,7 +967,7 @@ class WorkbookSyncManager(
                     old.handedOver != wo.handedOver ||
                     old.pmRepName != wo.pmRepName -> {
                     changedWo++
-                    diffEntries.add(ImportDiffEntry("CHANGED", woTitle, "${wo.flatUnitLocation.ifBlank { old.flatUnitLocation }} • ${wo.lifecycleStage.label}"))
+                    addDiff("CHANGED", woTitle, "${wo.flatUnitLocation.ifBlank { old.flatUnitLocation }} • ${wo.lifecycleStage.label}")
                 }
                 else -> unchangedWo++
             }
@@ -975,7 +980,7 @@ class WorkbookSyncManager(
             existingSpareKeys = existingSpareKeys,
             existingKahramaa = existingKahramaa
         )
-        return ImportPreviewResult(
+        ImportPreviewResult(
             sourceLabel = sourceLabel,
             bundle = bundle,
             newKeysCount = newKeys,
@@ -1388,29 +1393,34 @@ class WorkbookSyncManager(
                 val woNo = WorkOrderNumberNormalizer.normalize(o.optString("workOrderNumber"))
                 val flat = o.optString("flatUnitLocation")
                 val desc = o.optString("description")
+                val rawWo = WorkOrderEntity(
+                    sn = o.optInt("sn", i + 1),
+                    workOrderNumber = woNo,
+                    requestDate = dateRes.value,
+                    category = o.optString("category").ifBlank { WorkOrderCategory.inferFromText(desc) },
+                    flatUnitLocation = flat,
+                    tenantName = o.optString("tenantName"),
+                    phoneNumber = o.optString("phoneNumber"),
+                    qidNumber = o.optString("qidNumber"),
+                    description = desc,
+                    requestedVia = o.optString("requestedVia").ifBlank { "Waseef Landline" },
+                    pmRepName = WorkOrderReps.canonicalPmRep(o.optString("pmRepName")).ifBlank { WorkOrderReps.MR_SHAJITH },
+                    pmSigned = o.optBoolean("pmSigned", false),
+                    pmSignedDate = o.optString("pmSignedDate"),
+                    tenantSigned = o.optBoolean("tenantSigned", false),
+                    tenantSignedDate = o.optString("tenantSignedDate"),
+                    handedToName = o.optString("handedToName").ifBlank { WorkOrderReps.MR_SANDEEP },
+                    handedOver = o.optBoolean("handedOver", false),
+                    handedOverDate = o.optString("handedOverDate"),
+                    remarks = o.optString("remarks"),
+                    dateNeedsReview = dateRes.needsReview || o.optBoolean("dateNeedsReview", false),
+                    needsReview = o.optBoolean("needsReview", false) || woNo.isBlank() || flat.isBlank() || desc.isBlank()
+                )
                 workOrders.add(
-                    WorkOrderEntity(
-                        sn = o.optInt("sn", i + 1),
-                        workOrderNumber = woNo,
-                        requestDate = dateRes.value,
-                        category = o.optString("category").ifBlank { WorkOrderCategory.inferFromText(desc) },
-                        flatUnitLocation = flat,
-                        tenantName = o.optString("tenantName"),
-                        phoneNumber = o.optString("phoneNumber"),
-                        qidNumber = o.optString("qidNumber"),
-                        description = desc,
-                        requestedVia = o.optString("requestedVia").ifBlank { "Waseef Landline" },
-                        pmRepName = WorkOrderReps.canonicalPmRep(o.optString("pmRepName")).ifBlank { WorkOrderReps.MR_SHAJITH },
-                        pmSigned = o.optBoolean("pmSigned", false),
-                        pmSignedDate = o.optString("pmSignedDate"),
-                        tenantSigned = o.optBoolean("tenantSigned", false),
-                        tenantSignedDate = o.optString("tenantSignedDate"),
-                        handedToName = o.optString("handedToName").ifBlank { WorkOrderReps.MR_SANDEEP },
-                        handedOver = o.optBoolean("handedOver", false),
-                        handedOverDate = o.optString("handedOverDate"),
-                        remarks = o.optString("remarks"),
-                        dateNeedsReview = dateRes.needsReview || o.optBoolean("dateNeedsReview", false),
-                        needsReview = o.optBoolean("needsReview", false) || woNo.isBlank() || flat.isBlank() || desc.isBlank()
+                    WorkOrderStatusHelper.applyClosedCompletion(
+                        wo = rawWo,
+                        statusText = o.optString("status", ""),
+                        closedFlag = o.optBoolean("closed", false)
                     )
                 )
             }
@@ -1450,7 +1460,8 @@ class WorkbookSyncManager(
             headers.any { it.contains("date out") || it.contains("key / card") || it == "si" } -> IngestTarget.KEYS
             headers.any { it.contains("sport") || it.contains("duration") } -> IngestTarget.SPORTS
             headers.any { it.contains("pm sign") || it.contains("tenant sign") || it.contains("handed over") || it.contains("sandeep") } -> IngestTarget.WORK_ORDERS
-            headers.any { it.contains("work order") || it.contains("maintenance") } -> IngestTarget.MAINTENANCE
+            headers.any { it.contains("maintenance") || it.contains("request details") || it.contains("complaint") } -> IngestTarget.MAINTENANCE
+            headers.any { it.contains("work order") || it.contains("wo no") || it.contains("wo#") } -> IngestTarget.WORK_ORDERS
             headers.any { it.contains("visitor") || it.contains("viewing") } -> IngestTarget.VISITORS
             else -> IngestTarget.AUTO
         }
@@ -1606,37 +1617,50 @@ class WorkbookSyncManager(
             IngestTarget.WORK_ORDERS -> {
                 fun parseBool(raw: String): Boolean {
                     val u = raw.trim().uppercase(Locale.US)
-                    return u in setOf("YES", "Y", "TRUE", "1", "DONE", "SIGNED", "HANDED")
+                    return u in setOf("YES", "Y", "TRUE", "1", "DONE", "SIGNED", "HANDED", "CLOSED", "COMPLETED")
                 }
+                val statusIdx = headers.indexOfFirst { h ->
+                    val clean = h.trim().lowercase(Locale.US)
+                    clean == "status" || clean == "wo status" || clean == "work order status" || clean == "closed"
+                }
+                val remarksIdx = headers.indexOfFirst { h ->
+                    val clean = h.trim().lowercase(Locale.US)
+                    clean == "remarks" || clean == "notes" || clean == "note" || clean == "comments"
+                }.let { if (it >= 0) it else 18 }
                 data.forEachIndexed { idx, r ->
                     val woNo = WorkOrderNumberNormalizer.normalize(r.getOrElse(1) { "" })
                     val dateRes = OpsDateTime.normalizeLegacyDate(r.getOrElse(2) { "" })
                     val flat = r.getOrElse(4) { "" }.trim()
                     val desc = r.getOrElse(8) { "" }.trim()
                     if (woNo.isBlank() && flat.isBlank() && desc.isBlank()) return@forEachIndexed
+                    val statusRaw = if (statusIdx >= 0) r.getOrElse(statusIdx) { "" }.trim() else ""
+                    val rawWo = WorkOrderEntity(
+                        sn = r.getOrNull(0)?.toIntOrNull() ?: (idx + 1),
+                        workOrderNumber = woNo,
+                        requestDate = dateRes.value,
+                        category = r.getOrElse(3) { "" }.trim().ifBlank { WorkOrderCategory.inferFromText(desc) },
+                        flatUnitLocation = flat,
+                        tenantName = r.getOrElse(5) { "" }.trim(),
+                        phoneNumber = r.getOrElse(6) { "" }.trim(),
+                        qidNumber = r.getOrElse(7) { "" }.trim(),
+                        description = desc,
+                        requestedVia = r.getOrElse(9) { "" }.trim().ifBlank { "Waseef Landline" },
+                        pmRepName = WorkOrderReps.canonicalPmRep(r.getOrElse(10) { "" }).ifBlank { WorkOrderReps.MR_SHAJITH },
+                        pmSigned = parseBool(r.getOrElse(11) { "" }),
+                        pmSignedDate = OpsDateTime.normalizeLegacyDate(r.getOrElse(12) { "" }).value,
+                        tenantSigned = parseBool(r.getOrElse(13) { "" }),
+                        tenantSignedDate = OpsDateTime.normalizeLegacyDate(r.getOrElse(14) { "" }).value,
+                        handedToName = r.getOrElse(15) { "" }.trim().ifBlank { WorkOrderReps.MR_SANDEEP },
+                        handedOver = parseBool(r.getOrElse(16) { "" }),
+                        handedOverDate = OpsDateTime.normalizeLegacyDate(r.getOrElse(17) { "" }).value,
+                        remarks = r.getOrElse(remarksIdx) { "" }.trim(),
+                        dateNeedsReview = dateRes.needsReview,
+                        needsReview = woNo.isBlank() || flat.isBlank() || desc.isBlank() || dateRes.value.isBlank()
+                    )
                     workOrders.add(
-                        WorkOrderEntity(
-                            sn = r.getOrNull(0)?.toIntOrNull() ?: (idx + 1),
-                            workOrderNumber = woNo,
-                            requestDate = dateRes.value,
-                            category = r.getOrElse(3) { "" }.trim().ifBlank { WorkOrderCategory.inferFromText(desc) },
-                            flatUnitLocation = flat,
-                            tenantName = r.getOrElse(5) { "" }.trim(),
-                            phoneNumber = r.getOrElse(6) { "" }.trim(),
-                            qidNumber = r.getOrElse(7) { "" }.trim(),
-                            description = desc,
-                            requestedVia = r.getOrElse(9) { "" }.trim().ifBlank { "Waseef Landline" },
-                            pmRepName = WorkOrderReps.canonicalPmRep(r.getOrElse(10) { "" }).ifBlank { WorkOrderReps.MR_SHAJITH },
-                            pmSigned = parseBool(r.getOrElse(11) { "" }),
-                            pmSignedDate = OpsDateTime.normalizeLegacyDate(r.getOrElse(12) { "" }).value,
-                            tenantSigned = parseBool(r.getOrElse(13) { "" }),
-                            tenantSignedDate = OpsDateTime.normalizeLegacyDate(r.getOrElse(14) { "" }).value,
-                            handedToName = r.getOrElse(15) { "" }.trim().ifBlank { WorkOrderReps.MR_SANDEEP },
-                            handedOver = parseBool(r.getOrElse(16) { "" }),
-                            handedOverDate = OpsDateTime.normalizeLegacyDate(r.getOrElse(17) { "" }).value,
-                            remarks = r.getOrElse(18) { "" }.trim(),
-                            dateNeedsReview = dateRes.needsReview,
-                            needsReview = woNo.isBlank() || flat.isBlank() || desc.isBlank() || dateRes.value.isBlank()
+                        WorkOrderStatusHelper.applyClosedCompletion(
+                            wo = rawWo,
+                            statusText = statusRaw
                         )
                     )
                 }

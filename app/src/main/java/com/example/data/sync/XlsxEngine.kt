@@ -12,6 +12,7 @@ import com.example.data.db.WorkOrderCategory
 import com.example.data.db.WorkOrderEntity
 import com.example.data.db.WorkOrderNumberNormalizer
 import com.example.data.db.WorkOrderReps
+import com.example.data.db.WorkOrderStatusHelper
 import com.example.data.db.normalizeSpareUnitCode
 import org.xml.sax.Attributes
 import org.xml.sax.helpers.DefaultHandler
@@ -739,12 +740,12 @@ object XlsxEngine {
             "Phone", "QID", "Description", "Requested Via",
             "PM Rep", "PM Signed", "PM Sign Date",
             "Tenant Signed", "Tenant Sign Date",
-            "Handed To", "Handed Over", "Handover Date", "Remarks"
+            "Handed To", "Handed Over", "Handover Date", "Status", "Remarks"
         ).map { StyledCell(it, styleId = STYLE_HEADER) }
 
         val rows = items.sortedBy { it.sn }.map { wo ->
             val rowStyle = when {
-                wo.pmSigned && wo.tenantSigned && wo.handedOver -> STYLE_RETURNED
+                wo.isClosed -> STYLE_RETURNED
                 !wo.pmSigned || !wo.tenantSigned -> STYLE_MOVE_IN_AMBER
                 else -> STYLE_DEFAULT
             }
@@ -767,6 +768,7 @@ object XlsxEngine {
                 StyledCell(wo.handedToName, styleId = rowStyle),
                 StyledCell(if (wo.handedOver) "YES" else "NO", styleId = rowStyle),
                 StyledCell(OpsDateTime.formatForDisplay(wo.handedOverDate), styleId = rowStyle),
+                StyledCell(if (wo.isClosed) "DONE (CLOSED)" else wo.lifecycleStage.label.uppercase(Locale.US), styleId = rowStyle),
                 StyledCell(wo.remarks, styleId = rowStyle)
             )
         }
@@ -1874,6 +1876,30 @@ object XlsxEngine {
                                 colValue(r, activeHeaders, "requested via", "source", "channel", "via", "landline")
                             }.ifBlank { "Waseef Landline" }
 
+                            val remarks = if (activeAiMap != null && activeAiMap.notesColumnIndex >= 0) {
+                                cellAt(r, activeAiMap.notesColumnIndex)
+                            } else {
+                                colValue(r, activeHeaders, "remarks", "notes", "note", "comment", "comments")
+                            }
+
+                            val statusRaw = if (activeAiMap != null && activeAiMap.statusColumnIndex >= 0) {
+                                cellAt(r, activeAiMap.statusColumnIndex)
+                            } else {
+                                colValueExcluding(
+                                    r,
+                                    activeHeaders,
+                                    excludedSubstrings = listOf("pm sign", "tenant sign", "handover", "handed"),
+                                    "wo status",
+                                    "work order status",
+                                    "order status",
+                                    "status",
+                                    "state",
+                                    "stage",
+                                    "completion",
+                                    "progress"
+                                )
+                            }
+
                             val pmRepRaw = if (activeAiMap != null && activeAiMap.pmRepColumnIndex >= 0) {
                                 cellAt(r, activeAiMap.pmRepColumnIndex)
                             } else {
@@ -1907,7 +1933,7 @@ object XlsxEngine {
                                 )
                             }
                             val pmSignDateRaw = colValue(r, activeHeaders, "pm sign date", "pm signed date", "pm date", "approval date")
-                            val pmSigned = parseWorkOrderSignFlag(pmSignedRaw, pmSignDateRaw) ||
+                            val parsedPmSigned = parseWorkOrderSignFlag(pmSignedRaw, pmSignDateRaw) ||
                                 (pmRepRaw.contains("shajith", true) || pmRepRaw.contains("rodel", true)) && pmSignedRaw.isBlank() && pmSignDateRaw.isNotBlank()
                             val pmRep = WorkOrderReps.canonicalPmRep(
                                 when {
@@ -1936,7 +1962,7 @@ object XlsxEngine {
                                 )
                             }
                             val tenantDateRaw = colValue(r, activeHeaders, "tenant sign date", "tenant signed date", "client sign date")
-                            val tenantSigned = parseWorkOrderSignFlag(tenantSignedRaw, tenantDateRaw)
+                            val parsedTenantSigned = parseWorkOrderSignFlag(tenantSignedRaw, tenantDateRaw)
                             val tenantSignDateRes = normalizeWorkOrderOptionalDate(tenantDateRaw.ifBlank { tenantSignedRaw })
 
                             val handedToRaw = colValueExcluding(
@@ -1965,22 +1991,16 @@ object XlsxEngine {
                                 )
                             }
                             val handedDateRaw = colValue(r, activeHeaders, "handover date", "handed over date", "handed date", "submitted date")
-                            val handedOver = parseWorkOrderSignFlag(handedOverRaw, handedDateRaw) ||
+                            val parsedHandedOver = parseWorkOrderSignFlag(handedOverRaw, handedDateRaw) ||
                                 (handedToRaw.contains("sandeep", true) && parseWorkOrderSignFlag(handedToRaw, handedDateRaw))
                             val handedTo = if (handedToRaw.isNotBlank() &&
-                                handedToRaw.uppercase(Locale.US) !in setOf("YES", "NO", "TRUE", "FALSE", "DONE", "PENDING")
+                                handedToRaw.uppercase(Locale.US) !in setOf("YES", "NO", "TRUE", "FALSE", "DONE", "PENDING", "CLOSED")
                             ) {
                                 handedToRaw.uppercase(Locale.US)
                             } else {
                                 WorkOrderReps.MR_SANDEEP
                             }
                             val handedDateRes = normalizeWorkOrderOptionalDate(handedDateRaw.ifBlank { handedOverRaw })
-
-                            val remarks = if (activeAiMap != null && activeAiMap.notesColumnIndex >= 0) {
-                                cellAt(r, activeAiMap.notesColumnIndex)
-                            } else {
-                                colValue(r, activeHeaders, "remarks", "notes", "note", "comment", "comments")
-                            }
 
                             val snRaw = if (activeAiMap != null && activeAiMap.serialColumnIndex >= 0) {
                                 cellAt(r, activeAiMap.serialColumnIndex)
@@ -2002,31 +2022,48 @@ object XlsxEngine {
                             val inferredCat = canonicalizeWorkOrderCategory(categoryRaw).ifBlank {
                                 WorkOrderCategory.inferFromText(description, remarks)
                             }
-                            localWorkOrders.add(
-                                WorkOrderEntity(
-                                    sn = sn,
-                                    workOrderNumber = normalizedWo,
-                                    requestDate = dateRes.value,
-                                    category = inferredCat,
-                                    flatUnitLocation = flat,
-                                    tenantName = tenantName,
-                                    phoneNumber = phone,
-                                    qidNumber = qid,
-                                    description = description,
-                                    requestedVia = requestedVia,
-                                    pmRepName = pmRep,
-                                    pmSigned = pmSigned,
-                                    pmSignedDate = if (pmSigned) pmSignDateRes else "",
-                                    tenantSigned = tenantSigned,
-                                    tenantSignedDate = if (tenantSigned) tenantSignDateRes else "",
-                                    handedToName = handedTo,
-                                    handedOver = handedOver,
-                                    handedOverDate = if (handedOver) handedDateRes else "",
-                                    remarks = remarks,
-                                    dateNeedsReview = dateRes.needsReview,
-                                    needsReview = normalizedWo.isBlank() || flat.isBlank() || description.isBlank() || dateRes.value.isBlank()
-                                )
+                            val baseEntity = WorkOrderEntity(
+                                sn = sn,
+                                workOrderNumber = normalizedWo,
+                                requestDate = dateRes.value,
+                                category = inferredCat,
+                                flatUnitLocation = flat,
+                                tenantName = tenantName,
+                                phoneNumber = phone,
+                                qidNumber = qid,
+                                description = description,
+                                requestedVia = requestedVia,
+                                pmRepName = pmRep,
+                                pmSigned = parsedPmSigned,
+                                pmSignedDate = if (parsedPmSigned) pmSignDateRes else "",
+                                tenantSigned = parsedTenantSigned,
+                                tenantSignedDate = if (parsedTenantSigned) tenantSignDateRes else "",
+                                handedToName = handedTo,
+                                handedOver = parsedHandedOver,
+                                handedOverDate = if (parsedHandedOver) handedDateRes else "",
+                                remarks = remarks,
+                                dateNeedsReview = dateRes.needsReview,
+                                needsReview = normalizedWo.isBlank() || flat.isBlank() || description.isBlank() || dateRes.value.isBlank()
                             )
+                            val completedEntity = WorkOrderStatusHelper.applyClosedCompletion(
+                                wo = baseEntity,
+                                statusText = statusRaw
+                            ).let { applied ->
+                                if (applied.isClosed) {
+                                    val fallbackIso = OpsDateTime.parseFormDateToIso(dateRes.value).let {
+                                        if (it.isIso && !it.needsReview) it.value else ""
+                                    }
+                                    applied.copy(
+                                        pmSignedDate = applied.pmSignedDate.takeIf { d -> OpsDateTime.parseIsoToDate(d) != null }
+                                            ?: fallbackIso,
+                                        tenantSignedDate = applied.tenantSignedDate.takeIf { d -> OpsDateTime.parseIsoToDate(d) != null }
+                                            ?: fallbackIso,
+                                        handedOverDate = applied.handedOverDate.takeIf { d -> OpsDateTime.parseIsoToDate(d) != null }
+                                            ?: fallbackIso
+                                    )
+                                } else applied
+                            }
+                            localWorkOrders.add(completedEntity)
                         }
                     }
                     IngestTarget.AUTO -> Unit
@@ -2849,10 +2886,10 @@ object XlsxEngine {
     private fun parseWorkOrderSignFlag(raw: String, dateRaw: String = ""): Boolean {
         val clean = cleanCellText(raw).trim()
         val upper = clean.uppercase(Locale.US)
-        if (upper in setOf("NO", "N", "FALSE", "0", "PENDING", "UNSIGNED", "NOT SIGNED", "NOT HANDED", "AWAITING", "-", "N/A", "NIL")) {
+        if (upper in setOf("NO", "N", "FALSE", "0", "PENDING", "UNSIGNED", "NOT SIGNED", "NOT HANDED", "AWAITING", "OPEN", "-", "N/A", "NIL")) {
             return false
         }
-        if (upper in setOf("YES", "Y", "TRUE", "1", "DONE", "SIGNED", "APPROVED", "OK", "✓", "✔", "☑", "HANDED", "GIVEN", "RECEIVED")) {
+        if (upper in setOf("YES", "Y", "TRUE", "1", "DONE", "SIGNED", "APPROVED", "OK", "✓", "✔", "☑", "HANDED", "GIVEN", "RECEIVED", "CLOSED", "COMPLETED")) {
             return true
         }
         if (upper.contains("SHAJITH") || upper.contains("RODEL") || upper.contains("SANDEEP") || upper.contains("SIGNED") || upper.contains("HANDED")) {
@@ -2924,9 +2961,8 @@ object XlsxEngine {
                 it.contains("q.i.d") || it.contains("qid") || it.contains("id no") || it.contains("id number")
         }
         val sheetIsMaint = isMaintSheetName(sheetName.lowercase(Locale.ROOT))
-        return hasWorkOrder ||
-            (hasDetails && (hasContextCol || headers.any { it.contains("date") })) ||
-            (sheetIsMaint && (hasContextCol || hasDetails) && headers.any { it.contains("date") || it.contains("sn") || it.contains("s/n") || it.contains("s.no") })
+        return (hasDetails && (hasContextCol || headers.any { it.contains("date") })) ||
+            (sheetIsMaint && (hasContextCol || hasDetails || hasWorkOrder) && headers.any { it.contains("date") || it.contains("sn") || it.contains("s/n") || it.contains("s.no") })
     }
 
     private fun isVisitorHeaderRow(headers: List<String>, sheetName: String = ""): Boolean {

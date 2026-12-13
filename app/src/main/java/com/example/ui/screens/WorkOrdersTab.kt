@@ -85,6 +85,7 @@ import com.example.data.db.WorkOrderEntity
 import com.example.data.db.WorkOrderNumberNormalizer
 import com.example.data.db.WorkOrderReps
 import com.example.data.db.WorkOrderStage
+import com.example.data.db.WorkOrderStatusHelper
 import com.example.ui.components.MaskedSensitiveText
 import com.example.ui.components.OpsBubbleChip
 import com.example.ui.components.OpsCalendarDatePickerDialog
@@ -442,6 +443,13 @@ private fun WorkOrderCard(
                         containerColor = OpsConsoleElevated,
                         contentColor = OpsWhite
                     )
+                    if (wo.isClosed) {
+                        OpsStatusPill(
+                            label = "DONE",
+                            containerColor = OpsEmeraldDeep,
+                            contentColor = OpsEmerald
+                        )
+                    }
                     if (wo.hasReviewFlag) {
                         OpsStatusPill(
                             label = if (wo.dateNeedsReview) "DATE NEEDS REVIEW" else "NEEDS REVIEW",
@@ -515,11 +523,35 @@ private fun WorkOrderCard(
                     stepLabel = wo.handedToName.ifBlank { WorkOrderReps.MR_SANDEEP },
                     done = wo.handedOver,
                     dateDisplay = OpsDateTime.formatForDisplay(wo.handedOverDate),
+                    doneFallback = "Done",
                     modifier = Modifier.weight(1f)
                 )
             }
 
-            if (wo.pmSigned && !wo.tenantSigned) {
+            if (wo.isClosed) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = OpsEmeraldDeep,
+                    border = BorderStroke(1.dp, OpsEmerald.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("wo_closed_banner_${wo.sn}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = OpsEmerald, modifier = Modifier.size(15.dp))
+                        Text(
+                            text = "Closed • Everything Done (PM Sign, Tenant Sign & Handed to ${wo.handedToName.ifBlank { WorkOrderReps.MR_SANDEEP }})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = OpsEmerald
+                        )
+                    }
+                }
+            } else if (wo.pmSigned && !wo.tenantSigned) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = OpsAmberDeep,
@@ -613,7 +645,8 @@ private fun WorkOrderStepBadge(
     stepLabel: String,
     done: Boolean,
     dateDisplay: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    doneFallback: String = "Signed"
 ) {
     val bg = if (done) OpsEmeraldDeep else OpsConsoleElevated
     val accent = if (done) OpsEmerald else OpsSteel
@@ -646,7 +679,7 @@ private fun WorkOrderStepBadge(
                 )
             }
             Text(
-                text = if (done) dateDisplay.ifBlank { "Signed" } else "Pending",
+                text = if (done) dateDisplay.ifBlank { doneFallback } else "Pending",
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = OpsTabularFontFamily),
                 color = accent,
                 maxLines = 1,
@@ -726,9 +759,17 @@ fun WorkOrderSignOffSummaryDialog(
                     stepLabel = "3. Handover (${workOrder.handedToName.ifBlank { WorkOrderReps.MR_SANDEEP }})",
                     done = workOrder.handedOver,
                     dateDisplay = OpsDateTime.formatForDisplay(workOrder.handedOverDate),
+                    doneFallback = "Done",
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (!workOrder.tenantSigned) {
+                if (workOrder.isClosed) {
+                    Text(
+                        text = "Closed: PM Sign, Tenant Sign & Mr. Sandeep handover are all done.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OpsEmerald,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                } else if (!workOrder.tenantSigned) {
                     Text(
                         text = "Warning: Tenant signature has not been recorded yet.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1171,6 +1212,62 @@ fun WorkOrderEditSheet(
                         color = OpsCyan
                     )
 
+                    val isAllClosed = pmSigned && tenantSigned && handedOver
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isAllClosed) OpsEmeraldDeep else OpsConsole,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isAllClosed) OpsEmerald.copy(alpha = 0.65f) else OpsBorder
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Work Order Closed • Marked as Done",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isAllClosed) OpsEmerald else OpsWhite
+                                )
+                                Text(
+                                    text = "PM Sign, Tenant Sign & Handed to ${handedToName.ifBlank { WorkOrderReps.MR_SANDEEP }} all done",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isAllClosed) OpsEmerald.copy(alpha = 0.9f) else OpsSteel
+                                )
+                            }
+                            Switch(
+                                checked = isAllClosed,
+                                onCheckedChange = { checked ->
+                                    if (canEdit) {
+                                        if (checked) {
+                                            val fallbackDate = requestDate.trim().ifBlank { OpsDateTime.todayDisplay() }
+                                            pmSigned = true
+                                            if (pmSignedDate.isBlank()) pmSignedDate = fallbackDate
+                                            tenantSigned = true
+                                            if (tenantSignedDate.isBlank()) tenantSignedDate = fallbackDate
+                                            handedOver = true
+                                            if (handedOverDate.isBlank()) handedOverDate = fallbackDate
+                                        } else {
+                                            handedOver = false
+                                        }
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = OpsObsidian,
+                                    checkedTrackColor = OpsEmerald
+                                ),
+                                modifier = Modifier.testTag("wo_closed_switch")
+                            )
+                        }
+                    }
+
                     // Stage 1: PM Office Representative
                     Text(
                         text = "1. PM Office Sign",
@@ -1363,27 +1460,29 @@ fun WorkOrderEditSheet(
                     SpringButton(
                         onClick = {
                             onSave(
-                                initial.copy(
-                                    workOrderNumber = WorkOrderNumberNormalizer.normalize(workOrderNumber),
-                                    requestDate = parsedReqDate.value,
-                                    category = category.trim().ifBlank { WorkOrderCategory.OTHER },
-                                    flatUnitLocation = flat.trim(),
-                                    tenantName = tenantName.trim(),
-                                    phoneNumber = phone.trim(),
-                                    qidNumber = qid.trim(),
-                                    description = description.trim(),
-                                    requestedVia = requestedVia.trim().ifBlank { "Waseef Landline" },
-                                    pmRepName = WorkOrderReps.canonicalPmRep(pmRepName),
-                                    pmSigned = pmSigned,
-                                    pmSignedDate = parsedPmDate?.value.orEmpty(),
-                                    tenantSigned = tenantSigned,
-                                    tenantSignedDate = parsedTenantDate?.value.orEmpty(),
-                                    handedToName = handedToName.trim().ifBlank { WorkOrderReps.MR_SANDEEP },
-                                    handedOver = handedOver,
-                                    handedOverDate = parsedHandoverDate?.value.orEmpty(),
-                                    remarks = remarks.trim(),
-                                    dateNeedsReview = false,
-                                    needsReview = false
+                                WorkOrderStatusHelper.applyClosedCompletion(
+                                    initial.copy(
+                                        workOrderNumber = WorkOrderNumberNormalizer.normalize(workOrderNumber),
+                                        requestDate = parsedReqDate.value,
+                                        category = category.trim().ifBlank { WorkOrderCategory.OTHER },
+                                        flatUnitLocation = flat.trim(),
+                                        tenantName = tenantName.trim(),
+                                        phoneNumber = phone.trim(),
+                                        qidNumber = qid.trim(),
+                                        description = description.trim(),
+                                        requestedVia = requestedVia.trim().ifBlank { "Waseef Landline" },
+                                        pmRepName = WorkOrderReps.canonicalPmRep(pmRepName),
+                                        pmSigned = pmSigned,
+                                        pmSignedDate = parsedPmDate?.value.orEmpty(),
+                                        tenantSigned = tenantSigned,
+                                        tenantSignedDate = parsedTenantDate?.value.orEmpty(),
+                                        handedToName = handedToName.trim().ifBlank { WorkOrderReps.MR_SANDEEP },
+                                        handedOver = handedOver,
+                                        handedOverDate = parsedHandoverDate?.value.orEmpty(),
+                                        remarks = remarks.trim(),
+                                        dateNeedsReview = false,
+                                        needsReview = false
+                                    )
                                 )
                             )
                         },

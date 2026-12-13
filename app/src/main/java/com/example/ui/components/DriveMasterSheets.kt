@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CloudSync
@@ -151,6 +151,7 @@ fun DriveDiffPreviewSheet(
                         text = "Keys: ${preview.newKeysCount} new / ${preview.updatedKeysCount} updated  •  " +
                             "Visitors: ${preview.newVisitorsCount} new / ${preview.changedVisitorsCount} updated  •  " +
                             "Maint: ${preview.newMaintenanceCount} new / ${preview.changedMaintenanceCount} updated  •  " +
+                            "Work Orders: ${preview.newWorkOrdersCount} new / ${preview.changedWorkOrdersCount} updated  •  " +
                             "Sports: ${preview.newSportsCount} new / ${preview.changedSportsCount} updated",
                         style = MaterialTheme.typography.bodySmall,
                         color = OpsSteel
@@ -208,7 +209,11 @@ fun DriveDiffPreviewSheet(
                         .heightIn(max = 200.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(preview.diffEntries.take(80)) { entry ->
+                    itemsIndexed(
+                        items = preview.diffEntries.take(80),
+                        key = { idx, e -> "$idx|${e.kind}|${e.label}" },
+                        contentType = { _, _ -> "diff_entry" }
+                    ) { _, entry ->
                         Card(
                             colors = CardDefaults.cardColors(containerColor = OpsConsole),
                             border = BorderStroke(1.dp, OpsBorder)
@@ -409,7 +414,8 @@ fun DailyDigestPreviewSheet(
                 ) {
                     Text(
                         text = "Keys: ${report.keysChanges}  •  Visitors: ${report.visitorsChanges}  •  " +
-                            "Maint: ${report.maintenanceChanges}  •  Sports: ${report.sportsChanges}",
+                            "Maint: ${report.maintenanceChanges}  •  WO: ${report.workOrdersChanges}  •  " +
+                            "Sports: ${report.sportsChanges}",
                         style = MaterialTheme.typography.labelMedium,
                         color = OpsCyan
                     )
@@ -441,7 +447,11 @@ fun DailyDigestPreviewSheet(
                         .heightIn(max = 260.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(report.lines) { line ->
+                    itemsIndexed(
+                        items = report.lines,
+                        key = { idx, _ -> "digest_$idx" },
+                        contentType = { _, _ -> "digest_line" }
+                    ) { _, line ->
                         Card(
                             colors = CardDefaults.cardColors(containerColor = OpsConsole),
                             border = BorderStroke(1.dp, OpsBorder)

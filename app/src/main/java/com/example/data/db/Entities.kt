@@ -240,7 +240,54 @@ enum class WorkOrderStage(val label: String) {
     AWAITING_PM("Awaiting PM Sign"),
     AWAITING_TENANT("Awaiting Tenant"),
     READY_FOR_SANDEEP("For Mr. Sandeep"),
-    COMPLETED("Completed")
+    COMPLETED("Done")
+}
+
+object WorkOrderStatusHelper {
+    private val NEGATED_OR_OPEN_REGEX = Regex(
+        """\b(?:NOT\s+CLOSED|UNCLOSED|NOT\s+COMPLETED|NOT\s+DONE|INCOMPLETE|REOPENED|RE-OPENED|OPEN|PENDING|AWAITING|IN\s+PROGRESS|ONGOING|CANCELLED|CANCELED)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CLOSED_STATUS_REGEX = Regex(
+        """\b(?:CLOSED|COMPLETED|COMPLETE|DONE|FINISHED|RESOLVED|SETTLED|ALL\s+DONE)\b|^CLOSE$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val EXPLICIT_CLOSED_REMARK_REGEX = Regex(
+        """^(?:W\s*/\s*O\s*|WO\s*|WORK\s*ORDER\s*)?(?:STATUS\s*[:=-]?\s*)?(?:ALREADY\s+|IS\s+|MARKED\s+(?:AS\s+)?)?(?:WORK\s+|EVERYTHING\s+|ALL\s+)?(?:CLOSED|COMPLETED|DONE)(?:\s*(?:[-–—•:,/.!]|\bON\b|\bBY\b|\bAT\b).*)?$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isClosedStatusToken(raw: String): Boolean {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return false
+        if (NEGATED_OR_OPEN_REGEX.containsMatchIn(clean)) return false
+        return CLOSED_STATUS_REGEX.containsMatchIn(clean)
+    }
+
+    fun isExplicitClosedRemark(raw: String): Boolean {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return false
+        if (NEGATED_OR_OPEN_REGEX.containsMatchIn(clean)) return false
+        return EXPLICIT_CLOSED_REMARK_REGEX.matches(clean)
+    }
+
+    fun applyClosedCompletion(
+        wo: WorkOrderEntity,
+        statusText: String = "",
+        closedFlag: Boolean = false
+    ): WorkOrderEntity {
+        val closed = closedFlag || isClosedStatusToken(statusText) || isExplicitClosedRemark(wo.remarks)
+        if (!closed) return wo
+        val fallbackDate = wo.requestDate.trim()
+        return wo.copy(
+            pmSigned = true,
+            pmSignedDate = wo.pmSignedDate.ifBlank { fallbackDate },
+            tenantSigned = true,
+            tenantSignedDate = wo.tenantSignedDate.ifBlank { fallbackDate },
+            handedOver = true,
+            handedOverDate = wo.handedOverDate.ifBlank { fallbackDate }
+        )
+    }
 }
 
 object WorkOrderNumberNormalizer {
@@ -331,6 +378,9 @@ data class WorkOrderEntity(
 ) {
     val hasReviewFlag: Boolean
         get() = dateNeedsReview || needsReview || workOrderNumber.isBlank()
+
+    val isClosed: Boolean
+        get() = pmSigned && tenantSigned && handedOver
 
     val isReadyForExecution: Boolean
         get() = pmSigned && tenantSigned

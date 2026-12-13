@@ -26,6 +26,7 @@ import com.example.data.db.WorkOrderCategory
 import com.example.data.db.WorkOrderEntity
 import com.example.data.db.WorkOrderNumberNormalizer
 import com.example.data.db.WorkOrderReps
+import com.example.data.db.WorkOrderStatusHelper
 import com.example.data.db.normalizeSpareUnitCode
 import com.example.data.sync.TestRecordFilter
 import com.google.firebase.auth.FirebaseAuth
@@ -44,6 +45,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -305,11 +309,9 @@ class FirestoreSyncRepository(
     suspend fun startSessionSync(): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             auth.currentUser?.let { u ->
-                runCatching {
-                    withTimeoutOrNull(8_000L) {
-                        val cachedClaims = runCatching { u.getIdToken(false).await().claims }.getOrNull()
-                        val hasVerifiedClaim = cachedClaims?.get("email_verified") == true
-                        if (!u.isEmailVerified || u.email.isNullOrBlank() || !hasVerifiedClaim) {
+                if (!u.isEmailVerified || u.email.isNullOrBlank()) {
+                    runCatching {
+                        withTimeoutOrNull(3_500L) {
                             u.reload().await()
                             u.getIdToken(true).await()
                         }
@@ -323,8 +325,25 @@ class FirestoreSyncRepository(
             detachListenersInternal()
             activeUid = identity.uid
             _isOwnerAdmin.value = identity.isOwner
-            _accessStatus.value = WorkspaceAccessStatus.Checking
             _syncState.value = CloudSyncState.Syncing
+
+            val cachedRole = getCachedRoleForUid(identity.uid)
+            val optimisticRole = when {
+                identity.isOwner -> ROLE_ADMIN
+                cachedRole != null && cachedRole != ROLE_REVOKED -> cachedRole
+                else -> null
+            }
+            if (optimisticRole != null) {
+                _workspaceRole.value = optimisticRole
+                _accessStatus.value = WorkspaceAccessStatus.Authorized(
+                    identifier = identity.primaryIdentifier,
+                    role = optimisticRole,
+                    isOwner = identity.isOwner,
+                    authProvider = identity.authProvider
+                )
+            } else {
+                _accessStatus.value = WorkspaceAccessStatus.Checking
+            }
 
             // Ensure local database has baseline operational records seeded first
             runCatching { MasakenDatabase.seedIfEmpty(db) }
@@ -337,19 +356,16 @@ class FirestoreSyncRepository(
             } catch (timeout: TimeoutCancellationException) {
                 if (identity.isOwner) {
                     ROLE_ADMIN
+                } else if (cachedRole != null && cachedRole != ROLE_REVOKED) {
+                    cachedRole
                 } else {
-                    val cachedRole = getCachedRoleForUid(identity.uid)
-                    if (cachedRole != null) {
-                        cachedRole
-                    } else {
-                        val msg = "Timed out verifying workspace access for ${identity.primaryIdentifier}. Check your internet connection and tap Retry."
-                        _accessStatus.value = WorkspaceAccessStatus.AccessDenied(
-                            identifier = identity.primaryIdentifier,
-                            reason = msg
-                        )
-                        _syncState.value = CloudSyncState.Error(msg)
-                        return@withContext Result.failure(timeout)
-                    }
+                    val msg = "Timed out verifying workspace access for ${identity.primaryIdentifier}. Check your internet connection and tap Retry."
+                    _accessStatus.value = WorkspaceAccessStatus.AccessDenied(
+                        identifier = identity.primaryIdentifier,
+                        reason = msg
+                    )
+                    _syncState.value = CloudSyncState.Error(msg)
+                    return@withContext Result.failure(timeout)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -357,6 +373,7 @@ class FirestoreSyncRepository(
                 if (identity.isOwner) {
                     ROLE_ADMIN
                 } else {
+                    detachListenersInternal()
                     clearCachedAccessForUid(identity.uid)
                     _accessStatus.value = WorkspaceAccessStatus.AccessDenied(
                         identifier = unauth.identifier.ifBlank { identity.primaryIdentifier },
@@ -370,6 +387,7 @@ class FirestoreSyncRepository(
                     logFirestoreError(e, OperationType.WRITE, "workspaces/$workspaceId", auth)
                     ROLE_ADMIN
                 } else if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    detachListenersInternal()
                     clearCachedAccessForUid(identity.uid)
                     val msg = "Your account (${identity.primaryIdentifier}) is not on the approved access list. Ask mukuriac1@gmail.com or charlesmacharia9999@gmail.com to grant access."
                     _accessStatus.value = WorkspaceAccessStatus.AccessDenied(
@@ -378,17 +396,15 @@ class FirestoreSyncRepository(
                     )
                     _syncState.value = CloudSyncState.Error(msg)
                     return@withContext Result.failure(e)
+                } else if (cachedRole != null && cachedRole != ROLE_REVOKED) {
+                    cachedRole
                 } else {
-                    val cachedRole = getCachedRoleForUid(identity.uid)
-                    if (cachedRole != null) {
-                        cachedRole
-                    } else {
-                        throw e
-                    }
+                    throw e
                 }
             }
 
             if (role == ROLE_REVOKED && !identity.isOwner) {
+                detachListenersInternal()
                 clearCachedAccessForUid(identity.uid)
                 val msg = "Access for ${identity.primaryIdentifier} has been suspended by an owner administrator."
                 _accessStatus.value = WorkspaceAccessStatus.AccessDenied(identity.primaryIdentifier, msg)
@@ -405,8 +421,6 @@ class FirestoreSyncRepository(
                 isOwner = identity.isOwner,
                 authProvider = identity.authProvider
             )
-            // Let the first Authorized Compose frame & SurfaceSyncGroup settle cleanly before DB/snapshot bursts
-            delay(900L)
 
             // One-time non-destructive migration from legacy /users/{uid} if present (email users only)
             if (identity.emailLower.isNotBlank()) {
@@ -562,37 +576,41 @@ class FirestoreSyncRepository(
 
         // Owners are always provisioned and kept at admin role; transient rule/doc errors must never lock an owner out
         if (identity.isOwner) {
-            OpsAuthPolicy.OWNER_ADMIN_EMAILS.forEach { ownerEmail ->
-                runCatching {
-                    val ref = allowedStaffCol().document(ownerEmail)
-                    val snap = ref.get().await()
-                    if (!snap.exists()) {
-                        ref.set(
-                            mapOf(
-                                "email" to ownerEmail,
-                                "role" to ROLE_ADMIN,
-                                "note" to "Primary Owner",
-                                "addedBy" to identity.primaryIdentifier,
-                                "createdAt" to FieldValue.serverTimestamp(),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        ).await()
-                    } else if (snap.getString("role") != ROLE_ADMIN) {
-                        val updateData = buildMap<String, Any> {
-                            put("email", ownerEmail)
-                            put("role", ROLE_ADMIN)
-                            put("note", snap.getString("note") ?: "Primary Owner")
-                            put("addedBy", snap.getString("addedBy")?.takeIf { it.isNotBlank() } ?: identity.primaryIdentifier)
-                            if (snap.getTimestamp("createdAt") == null) {
-                                put("createdAt", FieldValue.serverTimestamp())
+            coroutineScope {
+                OpsAuthPolicy.OWNER_ADMIN_EMAILS.map { ownerEmail ->
+                    async {
+                        runCatching {
+                            val ref = allowedStaffCol().document(ownerEmail)
+                            val snap = ref.get().await()
+                            if (!snap.exists()) {
+                                ref.set(
+                                    mapOf(
+                                        "email" to ownerEmail,
+                                        "role" to ROLE_ADMIN,
+                                        "note" to "Primary Owner",
+                                        "addedBy" to identity.primaryIdentifier,
+                                        "createdAt" to FieldValue.serverTimestamp(),
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                ).await()
+                            } else if (snap.getString("role") != ROLE_ADMIN) {
+                                val updateData = buildMap<String, Any> {
+                                    put("email", ownerEmail)
+                                    put("role", ROLE_ADMIN)
+                                    put("note", snap.getString("note") ?: "Primary Owner")
+                                    put("addedBy", snap.getString("addedBy")?.takeIf { it.isNotBlank() } ?: identity.primaryIdentifier)
+                                    if (snap.getTimestamp("createdAt") == null) {
+                                        put("createdAt", FieldValue.serverTimestamp())
+                                    }
+                                    put("updatedAt", FieldValue.serverTimestamp())
+                                }
+                                ref.update(updateData).await()
                             }
-                            put("updatedAt", FieldValue.serverTimestamp())
+                        }.onFailure { err ->
+                            Log.w("FirestoreSync", "Owner allowlist provisioning note", err)
                         }
-                        ref.update(updateData).await()
                     }
-                }.onFailure { err ->
-                    Log.w("FirestoreSync", "Owner allowlist provisioning note", err)
-                }
+                }.awaitAll()
             }
             runCatching {
                 val memberRef = membersCol().document(identity.uid)
@@ -904,117 +922,133 @@ class FirestoreSyncRepository(
         }
     }
 
-    private suspend fun pullInitialRemoteCollections() {
-        runCatching {
-            val snap = keysCol().get().await()
-            prefetchedCollections.add("keys")
-            val entities = snap.documents.mapNotNull { doc ->
-                knownKeyIds.add(doc.id)
-                docToKeyEntity(doc)
+    private suspend fun pullInitialRemoteCollections() = coroutineScope {
+        val jobs = listOf(
+            async {
+                runCatching {
+                    val snap = keysCol().get().await()
+                    prefetchedCollections.add("keys")
+                    val entities = snap.documents.mapNotNull { doc ->
+                        knownKeyIds.add(doc.id)
+                        docToKeyEntity(doc)
+                    }
+                    mergeRemoteKeys(entities)
+                }
+            },
+            async {
+                runCatching {
+                    val snap = spareKeysCol().get().await()
+                    prefetchedCollections.add("spareKeys")
+                    val entities = snap.documents.mapNotNull { doc ->
+                        knownSpareKeyIds.add(doc.id)
+                        docToSpareKeyEntity(doc)
+                    }
+                    mergeRemoteSpareKeys(entities)
+                }
+            },
+            async {
+                runCatching {
+                    val snap = kahramaaCol().get().await()
+                    prefetchedCollections.add("kahramaaAccounts")
+                    val entities = snap.documents.mapNotNull { doc ->
+                        knownKahramaaIds.add(doc.id)
+                        docToKahramaaEntity(doc)
+                    }
+                    mergeRemoteKahramaa(entities)
+                }
+            },
+            async {
+                runCatching {
+                    val snap = kahramaaReadingsCol().get().await()
+                    prefetchedCollections.add("kahramaaReadings")
+                    val entities = snap.documents.mapNotNull { doc ->
+                        knownKahramaaReadingIds.add(doc.id)
+                        docToKahramaaReadingEntity(doc)
+                    }
+                    mergeRemoteKahramaaReadings(entities)
+                }
+            },
+            async {
+                runCatching {
+                    val snap = visitorsCol().get().await()
+                    prefetchedCollections.add("visitorDays")
+                    val entities = snap.documents.mapNotNull { doc ->
+                        knownVisitorIds.add(doc.id)
+                        docToVisitorEntity(doc)
+                    }
+                    mergeRemoteVisitors(entities)
+                }
+            },
+            async {
+                runCatching {
+                    val snap = maintenanceCol().get().await()
+                    prefetchedCollections.add("maintenanceRequests")
+                    val entities = snap.documents.mapNotNull { doc ->
+                        knownMaintenanceIds.add(doc.id)
+                        docToMaintenanceEntity(doc)
+                    }
+                    mergeRemoteMaintenance(entities)
+                }
+            },
+            async {
+                runCatching {
+                    val snap = workOrdersCol().get().await()
+                    prefetchedCollections.add("workOrders")
+                    clearRejectedSyncErrorPrefix("workOrders sync rejected:")
+                    val entities = snap.documents.mapNotNull { doc ->
+                        knownWorkOrderIds.add(doc.id)
+                        docToWorkOrderEntity(doc)
+                    }
+                    mergeRemoteWorkOrders(entities)
+                }
+            },
+            async {
+                runCatching {
+                    val snap = sportsCol().get().await()
+                    prefetchedCollections.add("sportsBookings")
+                    val entities = snap.documents.mapNotNull { doc ->
+                        knownSportsIds.add(doc.id)
+                        docToSportsEntity(doc)
+                    }
+                    mergeRemoteSports(entities)
+                }
+            },
+            async {
+                runCatching {
+                    val snap = remindersCol().get().await()
+                    prefetchedCollections.add("reminders")
+                    val entities = snap.documents.mapNotNull { doc ->
+                        knownReminderIds.add(doc.id)
+                        docToReminderEntity(doc)
+                    }
+                    mergeRemoteReminders(entities)
+                }
+            },
+            async {
+                runCatching {
+                    val snap = inspectionsCol().get().await()
+                    prefetchedCollections.add("inspectionReports")
+                    val entities = snap.documents.mapNotNull { doc ->
+                        knownInspectionIds.add(doc.id)
+                        docToInspectionEntity(doc)
+                    }
+                    mergeRemoteInspections(entities)
+                }
+            },
+            async {
+                runCatching {
+                    val snap = dispatchesCol().get().await()
+                    prefetchedCollections.add("reportDispatches")
+                    val entities = snap.documents.mapNotNull { doc ->
+                        knownDispatchIds.add(doc.id)
+                        docToDispatchEntity(doc)
+                    }
+                    mergeRemoteDispatches(entities)
+                }
             }
-            mergeRemoteKeys(entities)
-        }
-        kotlinx.coroutines.yield()
-        runCatching {
-            val snap = spareKeysCol().get().await()
-            prefetchedCollections.add("spareKeys")
-            val entities = snap.documents.mapNotNull { doc ->
-                knownSpareKeyIds.add(doc.id)
-                docToSpareKeyEntity(doc)
-            }
-            mergeRemoteSpareKeys(entities)
-        }
-        kotlinx.coroutines.yield()
-        runCatching {
-            val snap = kahramaaCol().get().await()
-            prefetchedCollections.add("kahramaaAccounts")
-            val entities = snap.documents.mapNotNull { doc ->
-                knownKahramaaIds.add(doc.id)
-                docToKahramaaEntity(doc)
-            }
-            mergeRemoteKahramaa(entities)
-        }
-        kotlinx.coroutines.yield()
-        runCatching {
-            val snap = kahramaaReadingsCol().get().await()
-            prefetchedCollections.add("kahramaaReadings")
-            val entities = snap.documents.mapNotNull { doc ->
-                knownKahramaaReadingIds.add(doc.id)
-                docToKahramaaReadingEntity(doc)
-            }
-            mergeRemoteKahramaaReadings(entities)
-        }
-        kotlinx.coroutines.yield()
-        runCatching {
-            val snap = visitorsCol().get().await()
-            prefetchedCollections.add("visitorDays")
-            val entities = snap.documents.mapNotNull { doc ->
-                knownVisitorIds.add(doc.id)
-                docToVisitorEntity(doc)
-            }
-            mergeRemoteVisitors(entities)
-        }
-        kotlinx.coroutines.yield()
-        runCatching {
-            val snap = maintenanceCol().get().await()
-            prefetchedCollections.add("maintenanceRequests")
-            val entities = snap.documents.mapNotNull { doc ->
-                knownMaintenanceIds.add(doc.id)
-                docToMaintenanceEntity(doc)
-            }
-            mergeRemoteMaintenance(entities)
-        }
-        kotlinx.coroutines.yield()
-        runCatching {
-            val snap = workOrdersCol().get().await()
-            prefetchedCollections.add("workOrders")
-            clearRejectedSyncErrorPrefix("workOrders sync rejected:")
-            val entities = snap.documents.mapNotNull { doc ->
-                knownWorkOrderIds.add(doc.id)
-                docToWorkOrderEntity(doc)
-            }
-            mergeRemoteWorkOrders(entities)
-        }
-        kotlinx.coroutines.yield()
-        runCatching {
-            val snap = sportsCol().get().await()
-            prefetchedCollections.add("sportsBookings")
-            val entities = snap.documents.mapNotNull { doc ->
-                knownSportsIds.add(doc.id)
-                docToSportsEntity(doc)
-            }
-            mergeRemoteSports(entities)
-        }
-        kotlinx.coroutines.yield()
-        runCatching {
-            val snap = remindersCol().get().await()
-            prefetchedCollections.add("reminders")
-            val entities = snap.documents.mapNotNull { doc ->
-                knownReminderIds.add(doc.id)
-                docToReminderEntity(doc)
-            }
-            mergeRemoteReminders(entities)
-        }
-        kotlinx.coroutines.yield()
-        runCatching {
-            val snap = inspectionsCol().get().await()
-            prefetchedCollections.add("inspectionReports")
-            val entities = snap.documents.mapNotNull { doc ->
-                knownInspectionIds.add(doc.id)
-                docToInspectionEntity(doc)
-            }
-            mergeRemoteInspections(entities)
-        }
-        kotlinx.coroutines.yield()
-        runCatching {
-            val snap = dispatchesCol().get().await()
-            prefetchedCollections.add("reportDispatches")
-            val entities = snap.documents.mapNotNull { doc ->
-                knownDispatchIds.add(doc.id)
-                docToDispatchEntity(doc)
-            }
-            mergeRemoteDispatches(entities)
-        }
+        )
+        jobs.awaitAll()
+        Unit
     }
 
     private suspend fun <T> bootstrapSafeCollection(
@@ -3565,7 +3599,7 @@ class FirestoreSyncRepository(
         val category = (data["category"] as? String).orEmpty().ifBlank {
             WorkOrderCategory.inferFromText(desc, remarks)
         }
-        return WorkOrderEntity(
+        val raw = WorkOrderEntity(
             sn = sn,
             workOrderNumber = woNum,
             requestDate = dateRes.value,
@@ -3594,6 +3628,11 @@ class FirestoreSyncRepository(
             deletedAtMillis = (data["deletedAtMillis"] as? Number)?.toLong(),
             deletedBy = (data["deletedBy"] as? String).orEmpty(),
             syncStatus = SyncStatus.SYNCED
+        )
+        return WorkOrderStatusHelper.applyClosedCompletion(
+            wo = raw,
+            statusText = (data["status"] as? String).orEmpty(),
+            closedFlag = (data["closed"] as? Boolean) ?: (data["isClosed"] as? Boolean) ?: false
         )
     }
 

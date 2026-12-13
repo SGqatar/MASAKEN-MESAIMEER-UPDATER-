@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.FolderCopy
@@ -119,11 +120,31 @@ internal fun ReportsInspectionsTab(
     onOpenArchivesHub: () -> Unit
 ) {
     var detailsExpanded by remember { mutableStateOf(buildingName.isBlank()) }
+    var photoPickerError by remember { mutableStateOf<String?>(null) }
+
+    val drivePhotosPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            photoPickerError = null
+            onAddInspectionPhotos(uris, defaultArea)
+        }
+    }
+
+    fun launchDriveOrFilesMultiPicker() {
+        val mimes = arrayOf("image/*", "image/jpeg", "image/png", "image/webp", "image/heic")
+        runCatching {
+            drivePhotosPicker.launch(mimes)
+        }.onFailure {
+            photoPickerError = "Could not open the Google Drive / Files photo picker."
+        }
+    }
 
     val multiPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 15)
     ) { uris ->
         if (uris.isNotEmpty()) {
+            photoPickerError = null
             onAddInspectionPhotos(uris, defaultArea)
         }
     }
@@ -291,9 +312,14 @@ internal fun ReportsInspectionsTab(
                             ) {
                                 SpringOutlinedButton(
                                     onClick = {
-                                        multiPhotoPicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
+                                        photoPickerError = null
+                                        runCatching {
+                                            multiPhotoPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        }.onFailure {
+                                            launchDriveOrFilesMultiPicker()
+                                        }
                                     },
                                     border = BorderStroke(1.dp, OpsCyan.copy(alpha = 0.7f)),
                                     modifier = Modifier
@@ -306,6 +332,21 @@ internal fun ReportsInspectionsTab(
                                     Text("Add Photos", color = OpsCyan)
                                 }
                                 SpringOutlinedButton(
+                                    onClick = {
+                                        photoPickerError = null
+                                        launchDriveOrFilesMultiPicker()
+                                    },
+                                    border = BorderStroke(1.dp, OpsCyan.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("pick_inspection_drive_photos_button")
+                                ) {
+                                    Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = OpsCyan, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Drive / Files", color = OpsCyan)
+                                }
+                                SpringOutlinedButton(
                                     onClick = onShowAddManualDialog,
                                     border = BorderStroke(1.dp, OpsBorder),
                                     modifier = Modifier
@@ -314,8 +355,22 @@ internal fun ReportsInspectionsTab(
                                         .testTag("add_manual_inspection_row_button")
                                 ) {
                                     Icon(Icons.Filled.Add, contentDescription = null, tint = OpsSteel, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Manual Row", color = OpsWhite)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Manual", color = OpsWhite)
+                                }
+                            }
+                            photoPickerError?.let { errText ->
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = OpsCrimsonSurface),
+                                    border = BorderStroke(1.dp, OpsCrimson),
+                                    modifier = Modifier.testTag("inspection_photo_picker_error")
+                                ) {
+                                    Text(
+                                        text = errText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = OpsCrimsonText,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
                                 }
                             }
                         }

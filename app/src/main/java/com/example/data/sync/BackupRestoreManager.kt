@@ -23,6 +23,7 @@ import com.example.data.db.WorkOrderCategory
 import com.example.data.db.WorkOrderEntity
 import com.example.data.db.WorkOrderNumberNormalizer
 import com.example.data.db.WorkOrderReps
+import com.example.data.db.WorkOrderStatusHelper
 import com.example.data.db.normalizeSpareUnitCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -621,36 +622,41 @@ class BackupRestoreManager(
                 val o = arr.getJSONObject(i)
                 val res = OpsDateTime.normalizeLegacyDate(o.optString("requestDate"))
                 val desc = o.optString("description")
+                val rawWo = WorkOrderEntity(
+                    sn = o.optInt("sn", i + 1),
+                    workOrderNumber = WorkOrderNumberNormalizer.normalize(o.optString("workOrderNumber")),
+                    requestDate = res.value,
+                    category = o.optString("category").ifBlank { WorkOrderCategory.inferFromText(desc) },
+                    flatUnitLocation = o.optString("flatUnitLocation"),
+                    tenantName = o.optString("tenantName"),
+                    phoneNumber = o.optString("phoneNumber"),
+                    qidNumber = o.optString("qidNumber"),
+                    description = desc,
+                    requestedVia = o.optString("requestedVia").ifBlank { "Waseef Landline" },
+                    pmRepName = WorkOrderReps.canonicalPmRep(o.optString("pmRepName")).ifBlank { WorkOrderReps.MR_SHAJITH },
+                    pmSigned = o.optBoolean("pmSigned", false),
+                    pmSignedDate = o.optString("pmSignedDate"),
+                    tenantSigned = o.optBoolean("tenantSigned", false),
+                    tenantSignedDate = o.optString("tenantSignedDate"),
+                    handedToName = o.optString("handedToName").ifBlank { WorkOrderReps.MR_SANDEEP },
+                    handedOver = o.optBoolean("handedOver", false),
+                    handedOverDate = o.optString("handedOverDate"),
+                    remarks = o.optString("remarks"),
+                    dateNeedsReview = res.needsReview || o.optBoolean("dateNeedsReview", false),
+                    needsReview = o.optBoolean("needsReview", false),
+                    createdAtMillis = o.optLong("createdAtMillis", now),
+                    updatedAtMillis = o.optLong("updatedAtMillis", now),
+                    updatedBy = o.optString("updatedBy"),
+                    isDeleted = o.optBoolean("isDeleted", false),
+                    deletedAtMillis = if (o.isNull("deletedAtMillis")) null else o.optLong("deletedAtMillis"),
+                    deletedBy = o.optString("deletedBy"),
+                    syncStatus = SyncStatus.PENDING
+                )
                 add(
-                    WorkOrderEntity(
-                        sn = o.optInt("sn", i + 1),
-                        workOrderNumber = WorkOrderNumberNormalizer.normalize(o.optString("workOrderNumber")),
-                        requestDate = res.value,
-                        category = o.optString("category").ifBlank { WorkOrderCategory.inferFromText(desc) },
-                        flatUnitLocation = o.optString("flatUnitLocation"),
-                        tenantName = o.optString("tenantName"),
-                        phoneNumber = o.optString("phoneNumber"),
-                        qidNumber = o.optString("qidNumber"),
-                        description = desc,
-                        requestedVia = o.optString("requestedVia").ifBlank { "Waseef Landline" },
-                        pmRepName = WorkOrderReps.canonicalPmRep(o.optString("pmRepName")).ifBlank { WorkOrderReps.MR_SHAJITH },
-                        pmSigned = o.optBoolean("pmSigned", false),
-                        pmSignedDate = o.optString("pmSignedDate"),
-                        tenantSigned = o.optBoolean("tenantSigned", false),
-                        tenantSignedDate = o.optString("tenantSignedDate"),
-                        handedToName = o.optString("handedToName").ifBlank { WorkOrderReps.MR_SANDEEP },
-                        handedOver = o.optBoolean("handedOver", false),
-                        handedOverDate = o.optString("handedOverDate"),
-                        remarks = o.optString("remarks"),
-                        dateNeedsReview = res.needsReview || o.optBoolean("dateNeedsReview", false),
-                        needsReview = o.optBoolean("needsReview", false),
-                        createdAtMillis = o.optLong("createdAtMillis", now),
-                        updatedAtMillis = o.optLong("updatedAtMillis", now),
-                        updatedBy = o.optString("updatedBy"),
-                        isDeleted = o.optBoolean("isDeleted", false),
-                        deletedAtMillis = if (o.isNull("deletedAtMillis")) null else o.optLong("deletedAtMillis"),
-                        deletedBy = o.optString("deletedBy"),
-                        syncStatus = SyncStatus.PENDING
+                    WorkOrderStatusHelper.applyClosedCompletion(
+                        wo = rawWo,
+                        statusText = o.optString("status", ""),
+                        closedFlag = o.optBoolean("closed", false)
                     )
                 )
             }

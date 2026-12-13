@@ -51,6 +51,7 @@ import com.example.data.db.WorkOrderEntity
 import com.example.data.db.WorkOrderNumberNormalizer
 import com.example.data.db.WorkOrderReps
 import com.example.data.db.WorkOrderStage
+import com.example.data.db.WorkOrderStatusHelper
 import com.example.data.db.normalizeSpareUnitCode
 import com.example.data.db.sortedWithLatestDateFirst
 import com.example.data.sync.ArchiveSubfolder
@@ -786,11 +787,8 @@ class OpsViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                runCatching { repo.ensureSeeded() }
                 cloudSync.startSessionSync()
                 accessStatus.first { it is WorkspaceAccessStatus.Authorized }
-                // Allow Dashboard/first-Authorized UI traversal & SurfaceSyncGroup to finish before background observers
-                kotlinx.coroutines.delay(900L)
                 runCatching { _kahramaaCustomLogosAvailable.value = docxLogos.hasCustomLogos() }
                 runCatching { refreshLocalArchives() }
                 runCatching { refreshBackups() }
@@ -819,7 +817,6 @@ class OpsViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                kotlinx.coroutines.delay(900L)
                 com.example.data.cloud.FirestoreSyncWorker.enqueue(app)
             } catch (e: CancellationException) {
                 throw e
@@ -3239,33 +3236,47 @@ class OpsViewModel(application: Application) : AndroidViewModel(application) {
                         val dateRes = OpsDateTime.normalizeLegacyDate(dateMatch)
                         val woNum = WorkOrderNumberNormalizer.extractWorkOrderTokens(cleanNote).firstOrNull().orEmpty()
                         val pmRep = if (cleanNote.contains("rodel", ignoreCase = true)) WorkOrderReps.MR_RODEL else WorkOrderReps.MR_SHAJITH
-                        val pmSigned = cleanNote.contains("shajith", ignoreCase = true) ||
+                        val hasNegatedOpen = Regex(
+                            """\b(?:not\s+closed|unclosed|not\s+done|not\s+completed|pending|open|reopened)\b""",
+                            RegexOption.IGNORE_CASE
+                        ).containsMatchIn(cleanNote)
+                        val explicitClosed = !hasNegatedOpen && (
+                            WorkOrderStatusHelper.isExplicitClosedRemark(cleanNote) ||
+                                Regex(
+                                    """\b(?:work\s*order|w\s*/\s*o|wo)\s+(?:is\s+)?(?:closed|completed|all\s+done|done)\b|\bstatus\s*[:=]\s*(?:closed|completed|done|all\s+done)\b""",
+                                    RegexOption.IGNORE_CASE
+                                ).containsMatchIn(cleanNote)
+                            )
+                        val pmSigned = explicitClosed ||
+                            cleanNote.contains("shajith", ignoreCase = true) ||
                             cleanNote.contains("rodel", ignoreCase = true) ||
                             cleanNote.contains("pm sign", ignoreCase = true)
-                        val tenantSigned = cleanNote.contains("tenant sign", ignoreCase = true)
-                        val handedOver = cleanNote.contains("sandeep", ignoreCase = true) ||
+                        val tenantSigned = explicitClosed || cleanNote.contains("tenant sign", ignoreCase = true)
+                        val handedOver = explicitClosed ||
+                            cleanNote.contains("sandeep", ignoreCase = true) ||
                             cleanNote.contains("handed", ignoreCase = true)
+                        val rawWo = WorkOrderEntity(
+                            sn = sn,
+                            workOrderNumber = woNum,
+                            requestDate = dateRes.value,
+                            category = WorkOrderCategory.inferFromText(cleanNote),
+                            flatUnitLocation = unit,
+                            description = cleanNote,
+                            requestedVia = "Waseef Landline",
+                            pmRepName = pmRep,
+                            pmSigned = pmSigned,
+                            pmSignedDate = if (pmSigned) dateRes.value else "",
+                            tenantSigned = tenantSigned,
+                            tenantSignedDate = if (tenantSigned) dateRes.value else "",
+                            handedToName = WorkOrderReps.MR_SANDEEP,
+                            handedOver = handedOver,
+                            handedOverDate = if (handedOver) dateRes.value else "",
+                            dateNeedsReview = dateRes.value.isBlank() || dateRes.needsReview,
+                            needsReview = true
+                        )
                         ImportedWorkbookBundle(
                             workOrders = listOf(
-                                WorkOrderEntity(
-                                    sn = sn,
-                                    workOrderNumber = woNum,
-                                    requestDate = dateRes.value,
-                                    category = WorkOrderCategory.inferFromText(cleanNote),
-                                    flatUnitLocation = unit,
-                                    description = cleanNote,
-                                    requestedVia = "Waseef Landline",
-                                    pmRepName = pmRep,
-                                    pmSigned = pmSigned,
-                                    pmSignedDate = if (pmSigned) dateRes.value else "",
-                                    tenantSigned = tenantSigned,
-                                    tenantSignedDate = if (tenantSigned) dateRes.value else "",
-                                    handedToName = WorkOrderReps.MR_SANDEEP,
-                                    handedOver = handedOver,
-                                    handedOverDate = if (handedOver) dateRes.value else "",
-                                    dateNeedsReview = dateRes.value.isBlank() || dateRes.needsReview,
-                                    needsReview = true
-                                )
+                                WorkOrderStatusHelper.applyClosedCompletion(rawWo, closedFlag = explicitClosed)
                             )
                         )
                     }

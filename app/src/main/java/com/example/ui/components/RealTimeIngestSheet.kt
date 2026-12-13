@@ -35,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.TableChart
@@ -126,23 +127,55 @@ fun RealTimeIngestSheet(
     var noteHint by remember { mutableStateOf("") }
     var confirmRollback by remember { mutableStateOf(false) }
 
+    var isImportingPhoto by remember { mutableStateOf(false) }
+    var photoImportError by remember { mutableStateOf<String?>(null) }
+    var autoExtractAfterPhotoPick by remember { mutableStateOf(true) }
+
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         uri?.let { onPreviewFile(it, selectedTarget) }
     }
 
-    val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
+    fun handlePickedPhotoUri(uri: Uri) {
+        scope.launch {
+            isImportingPhoto = true
+            photoImportError = null
+            try {
                 val saved = onSavePickedPhoto(uri)
                 if (saved != null) {
                     photoPath = saved
+                    if (autoExtractAfterPhotoPick && ingestState !is RealTimeIngestUiState.Processing) {
+                        onExtractFromPhoto(saved, selectedTarget, noteHint)
+                    }
+                } else {
+                    photoImportError = "Could not import the selected image. Choose a valid local image or make the Drive file available offline."
                 }
+            } finally {
+                isImportingPhoto = false
             }
         }
+    }
+
+    val drivePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri?.let { handlePickedPhotoUri(it) }
+    }
+
+    fun launchDriveOrFilesPhotoPicker() {
+        val mimes = arrayOf("image/*", "image/jpeg", "image/png", "image/webp", "image/heic")
+        runCatching {
+            drivePhotoPicker.launch(mimes)
+        }.onFailure {
+            photoImportError = "Could not open Google Drive / Files photo picker."
+        }
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        uri?.let { handlePickedPhotoUri(it) }
     }
 
     ModalBottomSheet(
@@ -315,20 +348,86 @@ fun RealTimeIngestSheet(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        SpringOutlinedButton(
-                            onClick = {
-                                photoPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            border = BorderStroke(1.dp, OpsAmber.copy(alpha = 0.7f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("pick_universal_photo_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = OpsAmber, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (photoPath == null) "Pick Register / Log Photo" else "Change Photo", color = OpsAmber)
+                            SpringOutlinedButton(
+                                onClick = {
+                                    photoImportError = null
+                                    runCatching {
+                                        photoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    }.onFailure {
+                                        launchDriveOrFilesPhotoPicker()
+                                    }
+                                },
+                                enabled = !isImportingPhoto,
+                                border = BorderStroke(1.dp, OpsAmber.copy(alpha = 0.7f)),
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("pick_universal_photo_button")
+                            ) {
+                                Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = OpsAmber, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (photoPath == null) "Pick Register Photo" else "Change Photo", color = OpsAmber)
+                            }
+                            SpringOutlinedButton(
+                                onClick = {
+                                    photoImportError = null
+                                    launchDriveOrFilesPhotoPicker()
+                                },
+                                enabled = !isImportingPhoto,
+                                border = BorderStroke(1.dp, OpsCyan.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("pick_universal_drive_photo_button")
+                            ) {
+                                Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = OpsCyan, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Drive / Files", color = OpsCyan)
+                            }
+                        }
+
+                        FilterChip(
+                            selected = autoExtractAfterPhotoPick,
+                            onClick = { autoExtractAfterPhotoPick = !autoExtractAfterPhotoPick },
+                            label = { Text("Auto-Detect Reading on Upload") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = OpsObsidian,
+                                labelColor = OpsSteel,
+                                selectedContainerColor = OpsEmeraldDeep,
+                                selectedLabelColor = OpsEmerald
+                            ),
+                            modifier = Modifier.testTag("ingest_auto_extract_chip")
+                        )
+
+                        if (isImportingPhoto) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = OpsAmber, strokeWidth = 2.dp)
+                                Text("Importing photo & detecting reading...", style = MaterialTheme.typography.bodySmall, color = OpsAmber)
+                            }
+                        }
+
+                        photoImportError?.let { errText ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = OpsCrimsonSurface),
+                                border = BorderStroke(1.dp, OpsCrimson),
+                                modifier = Modifier.testTag("ingest_photo_import_error")
+                            ) {
+                                Text(
+                                    text = errText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = OpsCrimsonText,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
                         }
 
                         photoPath?.let { path ->
@@ -458,8 +557,8 @@ fun RealTimeIngestSheet(
                 is RealTimeIngestUiState.PreviewReady -> {
                     val p = ingestState.preview
                     var reviewConfirmed by remember(p) { mutableStateOf(false) }
-                    var showAllHighlights by remember(p) { mutableStateOf(false) }
-                    var showAllDiffs by remember(p) { mutableStateOf(false) }
+                    var highlightVisibleLimit by remember(p) { mutableIntStateOf(8) }
+                    var diffVisibleLimit by remember(p) { mutableIntStateOf(8) }
                     Card(
                         colors = CardDefaults.cardColors(containerColor = OpsEmeraldDeep.copy(alpha = 0.7f)),
                         border = BorderStroke(1.dp, if (p.needsReviewCount > 0) OpsAmber.copy(alpha = 0.7f) else OpsEmerald.copy(alpha = 0.6f)),
@@ -744,7 +843,9 @@ fun RealTimeIngestSheet(
                                         else -> p.diffEntries
                                     }
                                 }
-                                val visibleDiffs = if (showAllDiffs) filteredDiffs else filteredDiffs.take(6)
+                                val visibleDiffs = remember(filteredDiffs, diffVisibleLimit) {
+                                    filteredDiffs.take(diffVisibleLimit)
+                                }
                                 Card(
                                     colors = CardDefaults.cardColors(containerColor = OpsConsole),
                                     border = BorderStroke(1.dp, OpsBorder)
@@ -767,7 +868,10 @@ fun RealTimeIngestSheet(
                                                 listOf("ALL" to "All", "NEW" to "New", "CHANGED" to "Changed").forEach { (k, lbl) ->
                                                     FilterChip(
                                                         selected = diffKindFilter == k,
-                                                        onClick = { diffKindFilter = k },
+                                                        onClick = {
+                                                            diffKindFilter = k
+                                                            diffVisibleLimit = 8
+                                                        },
                                                         label = { Text(lbl) },
                                                         colors = FilterChipDefaults.filterChipColors(
                                                             containerColor = OpsSlate,
@@ -786,12 +890,22 @@ fun RealTimeIngestSheet(
                                                 color = if (d.kind == "NEW") OpsEmerald else OpsWhite
                                             )
                                         }
-                                        if (filteredDiffs.size > 6) {
-                                            TextButton(onClick = { showAllDiffs = !showAllDiffs }) {
-                                                Text(
-                                                    if (showAllDiffs) "Show fewer changes" else "Show all (${filteredDiffs.size})",
-                                                    color = OpsCyan
-                                                )
+                                        if (filteredDiffs.size > 8) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                if (diffVisibleLimit < filteredDiffs.size) {
+                                                    TextButton(onClick = { diffVisibleLimit += 25 }) {
+                                                        val remaining = filteredDiffs.size - diffVisibleLimit
+                                                        Text(
+                                                            text = if (remaining > 25) "+25 more ($remaining left)" else "Show remaining ($remaining)",
+                                                            color = OpsCyan
+                                                        )
+                                                    }
+                                                }
+                                                if (diffVisibleLimit > 8) {
+                                                    TextButton(onClick = { diffVisibleLimit = 8 }) {
+                                                        Text("Show top 8", color = OpsSteel)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -812,16 +926,28 @@ fun RealTimeIngestSheet(
                                             style = MaterialTheme.typography.labelMedium,
                                             color = OpsAmber
                                         )
-                                        val itemsToShow = if (showAllHighlights) p.reviewHighlights else p.reviewHighlights.take(8)
+                                        val itemsToShow = remember(p.reviewHighlights, highlightVisibleLimit) {
+                                            p.reviewHighlights.take(highlightVisibleLimit)
+                                        }
                                         itemsToShow.forEach { hl ->
                                             Text("• $hl", style = MaterialTheme.typography.bodySmall, color = OpsWhite)
                                         }
                                         if (p.reviewHighlights.size > 8) {
-                                            TextButton(onClick = { showAllHighlights = !showAllHighlights }) {
-                                                Text(
-                                                    if (showAllHighlights) "Show fewer" else "Show all (${p.reviewHighlights.size})",
-                                                    color = OpsCyan
-                                                )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                if (highlightVisibleLimit < p.reviewHighlights.size) {
+                                                    TextButton(onClick = { highlightVisibleLimit += 25 }) {
+                                                        val remaining = p.reviewHighlights.size - highlightVisibleLimit
+                                                        Text(
+                                                            text = if (remaining > 25) "+25 more ($remaining left)" else "Show remaining ($remaining)",
+                                                            color = OpsCyan
+                                                        )
+                                                    }
+                                                }
+                                                if (highlightVisibleLimit > 8) {
+                                                    TextButton(onClick = { highlightVisibleLimit = 8 }) {
+                                                        Text("Show top 8", color = OpsSteel)
+                                                    }
+                                                }
                                             }
                                         }
                                     }

@@ -216,6 +216,7 @@ class MainActivity : FragmentActivity() {
             )
         }
         val launchIntent = intent
+        configureAppCheck(this, launchIntent)
         latestNavTarget.value = intent?.getStringExtra(OpsNotificationHelper.EXTRA_NAV_TARGET)
         latestDeepLinkUrl.value = intent?.dataString
         latestDigestAction.value = intent?.getStringExtra(OpsNotificationHelper.EXTRA_DIGEST_ACTION)
@@ -226,7 +227,6 @@ class MainActivity : FragmentActivity() {
                 val incomingLink by latestDeepLinkUrl.collectAsStateWithLifecycle()
                 val incomingDigest by latestDigestAction.collectAsStateWithLifecycle()
                 MasakenAuthGate(
-                    appCheckIntent = launchIntent,
                     incomingNavTarget = incomingNavTarget,
                     onConsumeNavTarget = { latestNavTarget.value = null },
                     incomingDeepLinkUrl = incomingLink,
@@ -254,12 +254,11 @@ class MainActivity : FragmentActivity() {
 private sealed interface AuthBootstrapState {
     data object Loading : AuthBootstrapState
     data class MissingConfig(val detailMessage: String? = null) : AuthBootstrapState
-    data class Ready(val auth: FirebaseAuth, val initialPreparedUid: String? = null) : AuthBootstrapState
+    data class Ready(val auth: FirebaseAuth) : AuthBootstrapState
 }
 
 @Composable
 private fun MasakenAuthGate(
-    appCheckIntent: Intent?,
     incomingNavTarget: String?,
     onConsumeNavTarget: () -> Unit,
     incomingDeepLinkUrl: String?,
@@ -278,19 +277,12 @@ private fun MasakenAuthGate(
         bootstrapState = withContext(Dispatchers.IO) {
             try {
                 app.getSharedPreferences("masaken_session", Context.MODE_PRIVATE)
-                runCatching { ResourcesCompat.getFont(app, R.font.open_sans) }
                 runCatching { OpsDateTime.todayIso() }
                 AppLockManager.prewarm(app)
-                configureAppCheck(app, appCheckIntent)
                 if (app.ensureFirebaseInitialized()) {
                     val auth = app.firebaseAuth
                     val signedInUser = auth.currentUser
-                    var preparedUid: String? = null
-                    if (signedInUser == null) {
-                        runCatching {
-                            LocalDrawableBitmapCache.preload(R.drawable.img_masaken_night_hero_1796095603777, app)
-                        }
-                    } else {
+                    if (signedInUser != null) {
                         runCatching {
                             val prevUid = SessionWipeManager.getLastActiveUid(app)
                             if (prevUid != null && prevUid != signedInUser.uid) {
@@ -305,18 +297,11 @@ private fun MasakenAuthGate(
                                 )
                             }
                             SessionWipeManager.setLastActiveUid(app, signedInUser.uid)
-                            app.database.openHelper.writableDatabase
-                            app.repository.ensureSeeded()
-                            app.firestore
-                            app.firestoreSyncRepository
-                            app.realtimeDbMirrorService
-                            AppLockManager.canUseBiometricOrDeviceCredential(app)
-                            preparedUid = signedInUser.uid
                         }.onFailure { err ->
                             Log.w("MasakenAuthGate", "Warmup warning for active session", err)
                         }
                     }
-                    AuthBootstrapState.Ready(auth, initialPreparedUid = preparedUid)
+                    AuthBootstrapState.Ready(auth)
                 } else {
                     AuthBootstrapState.MissingConfig(
                         "Firebase configuration (app/google-services.json) is missing in this build. Complete Firebase setup to enable cloud sync and sign-in."
@@ -478,64 +463,47 @@ private fun MasakenAuthGate(
         if (raw.isNotEmpty() && auth.isSignInWithEmailLink(raw)) raw else null
     }
     if (user == null) {
+        LaunchedEffect(app) {
+            withContext(Dispatchers.IO) {
+                runCatching { ResourcesCompat.getFont(app, R.font.open_sans) }
+                runCatching {
+                    LocalDrawableBitmapCache.preload(R.drawable.img_masaken_night_hero_1796095603777, app)
+                }
+            }
+        }
         AuthScreen(
             incomingEmailLink = verifiedEmailLink,
             onClearIncomingEmailLink = onConsumeDeepLinkUrl
         )
     } else {
-        var uidPrepared by remember(user.uid) { mutableStateOf(readyState.initialPreparedUid == user.uid) }
         LaunchedEffect(user.uid) {
-            if (!uidPrepared) {
-                withContext(Dispatchers.IO) {
-                    try {
-                        val prevUid = SessionWipeManager.getLastActiveUid(context)
-                        if (prevUid != null && prevUid != user.uid) {
-                            app.googleWorkspaceService.clearCachedToken()
-                            SessionWipeManager.wipeAllLocalSessionData(
-                                context = context,
-                                database = app.database,
-                                firestoreSync = app.firestoreSyncRepository,
-                                backupManager = app.backupRestoreManager,
-                                rtdbMirror = app.realtimeDbMirrorService,
-                                clearLastUid = false
-                            )
-                        }
-                        SessionWipeManager.setLastActiveUid(context, user.uid)
-                        app.database.openHelper.writableDatabase
-                        app.repository.ensureSeeded()
-                        app.firestore
-                        app.firestoreSyncRepository
-                        app.realtimeDbMirrorService
-                        AppLockManager.canUseBiometricOrDeviceCredential(app)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (t: Throwable) {
-                        Log.e("MasakenAuthGate", "Session preparation warning for active user", t)
+            withContext(Dispatchers.IO) {
+                try {
+                    val prevUid = SessionWipeManager.getLastActiveUid(context)
+                    if (prevUid != null && prevUid != user.uid) {
+                        app.googleWorkspaceService.clearCachedToken()
+                        SessionWipeManager.wipeAllLocalSessionData(
+                            context = context,
+                            database = app.database,
+                            firestoreSync = app.firestoreSyncRepository,
+                            backupManager = app.backupRestoreManager,
+                            rtdbMirror = app.realtimeDbMirrorService,
+                            clearLastUid = false
+                        )
                     }
+                    SessionWipeManager.setLastActiveUid(context, user.uid)
+                    runCatching { ResourcesCompat.getFont(app, R.font.open_sans) }
+                    AppLockManager.canUseBiometricOrDeviceCredential(app)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.e("MasakenAuthGate", "Session preparation warning for active user", t)
                 }
-                uidPrepared = true
             }
             launch { AiModelConfig.refreshAsync() }
         }
 
-        if (!uidPrepared) {
-            var showSessionSpinner by remember { mutableStateOf(false) }
-            LaunchedEffect(Unit) {
-                delay(350L)
-                showSessionSpinner = true
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(OpsObsidian),
-                contentAlignment = Alignment.Center
-            ) {
-                if (showSessionSpinner) {
-                    CircularProgressIndicator(color = OpsCyan)
-                }
-            }
-        } else {
-            key(user.uid) {
+        key(user.uid) {
                 val opsViewModel: OpsViewModel = viewModel(key = user.uid)
                 val accessStatus by opsViewModel.accessStatus.collectAsStateWithLifecycle()
                 val isOwnerAdmin by opsViewModel.isOwnerAdmin.collectAsStateWithLifecycle()
@@ -824,7 +792,6 @@ private fun MasakenAuthGate(
             }
         }
     }
-}
 
 @Composable
 private fun AccessRestrictedScreen(

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.HomeWork
@@ -830,16 +831,52 @@ private fun SportsQuickEntrySheet(
         durationValid &&
         lengthsValid
 
+    var isImportingPhoto by remember(initialBooking) { mutableStateOf(false) }
+    var photoImportError by remember(initialBooking) { mutableStateOf<String?>(null) }
+    var autoExtractOnAttach by remember(initialBooking) { mutableStateOf(true) }
+
+    fun importAndOptionallyExtractPhoto(uri: android.net.Uri) {
+        scope.launch {
+            isImportingPhoto = true
+            photoImportError = null
+            try {
+                val localPath = onSavePickedPhoto(uri)
+                if (localPath != null) {
+                    attachmentPath = localPath
+                    if (autoExtractOnAttach && canEdit && aiVisionState !is AiVisionUiState.Extracting) {
+                        onExtractWithGeminiVision(localPath, rawPasteText)
+                    }
+                } else {
+                    photoImportError = "Could not load selected photo. Choose a valid local image or download it from Drive first."
+                }
+            } finally {
+                isImportingPhoto = false
+            }
+        }
+    }
+
+    val driveFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            importAndOptionallyExtractPhoto(uri)
+        }
+    }
+
+    fun launchDriveOrFilesPhotoPicker() {
+        val mimes = arrayOf("image/*", "image/jpeg", "image/png", "image/webp", "image/heic")
+        runCatching {
+            driveFilePicker.launch(mimes)
+        }.onFailure {
+            photoImportError = "Could not open the device Drive / Files photo picker."
+        }
+    }
+
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            scope.launch {
-                val localPath = onSavePickedPhoto(uri)
-                if (localPath != null) {
-                    attachmentPath = localPath
-                }
-            }
+            importAndOptionallyExtractPhoto(uri)
         }
     }
 
@@ -962,18 +999,85 @@ private fun SportsQuickEntrySheet(
 
                         SpringOutlinedButton(
                             onClick = {
-                                photoPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
+                                photoImportError = null
+                                runCatching {
+                                    photoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }.onFailure {
+                                    launchDriveOrFilesPhotoPicker()
+                                }
                             },
+                            enabled = !isImportingPhoto,
                             border = BorderStroke(1.dp, OpsAmber.copy(alpha = 0.6f)),
                             modifier = Modifier
                                 .weight(1f)
+                                .minimumInteractiveComponentSize()
                                 .testTag("pick_booking_photo_button")
                         ) {
                             Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = OpsAmber, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(if (attachmentPath == null) "Attach Photo" else "Change Photo", color = OpsAmber)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SpringOutlinedButton(
+                            onClick = {
+                                photoImportError = null
+                                launchDriveOrFilesPhotoPicker()
+                            },
+                            enabled = !isImportingPhoto,
+                            border = BorderStroke(1.dp, OpsCyan.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("pick_booking_drive_photo_button")
+                        ) {
+                            Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = OpsCyan, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Drive / Files", color = OpsCyan)
+                        }
+                        FilterChip(
+                            selected = autoExtractOnAttach,
+                            onClick = { autoExtractOnAttach = !autoExtractOnAttach },
+                            label = { Text("Auto-Read Photo") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = OpsObsidian,
+                                labelColor = OpsSteel,
+                                selectedContainerColor = OpsEmeraldDeep,
+                                selectedLabelColor = OpsEmerald
+                            ),
+                            modifier = Modifier.testTag("sports_auto_extract_chip")
+                        )
+                    }
+
+                    if (isImportingPhoto) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), color = OpsAmber, strokeWidth = 2.dp)
+                            Text("Importing booking photo...", style = MaterialTheme.typography.bodySmall, color = OpsAmber)
+                        }
+                    }
+
+                    photoImportError?.let { errText ->
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = OpsCrimsonSurface),
+                            border = BorderStroke(1.dp, OpsCrimson),
+                            modifier = Modifier.testTag("sports_photo_import_error")
+                        ) {
+                            Text(
+                                text = errText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OpsCrimsonText,
+                                modifier = Modifier.padding(10.dp)
+                            )
                         }
                     }
 

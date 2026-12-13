@@ -14,7 +14,7 @@ import kotlinx.coroutines.tasks.await
 object AiModelConfig {
     private const val TAG = "AiModelConfig"
     const val KEY_GEMINI_MODEL_NAME = "gemini_model_name"
-    const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+    const val DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
 
     @Volatile
     private var configured = false

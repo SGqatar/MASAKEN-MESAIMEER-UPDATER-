@@ -19,6 +19,7 @@ import com.example.data.db.WorkOrderCategory
 import com.example.data.db.WorkOrderEntity
 import com.example.data.db.WorkOrderNumberNormalizer
 import com.example.data.db.WorkOrderReps
+import com.example.data.db.WorkOrderStatusHelper
 import com.example.data.db.normalizeSpareUnitCode
 import com.example.data.sync.ImportedWorkbookBundle
 import com.example.data.sync.IngestTarget
@@ -192,15 +193,27 @@ class UniversalPhotoIngestService(private val context: Context) {
                 "rows" to Schema.array(
                     items = Schema.obj(
                         properties = mapOf(
-                            "unitCode" to Schema.string(description = "Apartment or flat unit code (e.g. M-A04-16)"),
+                            "unitCode" to Schema.string(description = "Apartment or flat unit code (e.g. M-A04-16), or empty if not shown on a close-up meter photo"),
                             "kahramaaNumber" to Schema.string(description = "Kahramaa account or contract number if visible"),
                             "electricityMeterNumber" to Schema.string(description = "Electricity meter number if visible"),
+                            "electricReadingKwh" to Schema.string(description = "Electric meter LCD KWH reading preserving leading zeros if visible"),
                             "waterMeterNumber" to Schema.string(description = "Water meter number if visible"),
+                            "waterReadingM3" to Schema.string(description = "Water meter m3 reading preserving leading zeros and decimals if visible"),
                             "accountHolderName" to Schema.string(description = "Account holder or tenant name if visible"),
                             "status" to Schema.string(description = "Utility status (e.g. Active, Connected, Disconnected)"),
                             "notes" to Schema.string(description = "Notes or remarks")
                         ),
-                        optionalProperties = listOf("kahramaaNumber", "electricityMeterNumber", "waterMeterNumber", "accountHolderName", "status", "notes")
+                        optionalProperties = listOf(
+                            "unitCode",
+                            "kahramaaNumber",
+                            "electricityMeterNumber",
+                            "electricReadingKwh",
+                            "waterMeterNumber",
+                            "waterReadingM3",
+                            "accountHolderName",
+                            "status",
+                            "notes"
+                        )
                     )
                 )
             )
@@ -222,12 +235,13 @@ class UniversalPhotoIngestService(private val context: Context) {
                             "qidNumber" to Schema.string(description = "QID number if visible"),
                             "description" to Schema.string(description = "Work order description"),
                             "pmRepName" to Schema.string(description = "PM Representative name (e.g. MR. SHAJITH or MR. RODEL)"),
-                            "pmSigned" to Schema.boolean(description = "True if PM representative signature/approval is present"),
-                            "tenantSigned" to Schema.boolean(description = "True if tenant signature is present"),
-                            "handedOver" to Schema.boolean(description = "True if handed over to Mr. Sandeep"),
+                            "pmSigned" to Schema.boolean(description = "True if PM representative signature/approval is present or status is Closed"),
+                            "tenantSigned" to Schema.boolean(description = "True if tenant signature is present or status is Closed"),
+                            "handedOver" to Schema.boolean(description = "True if handed over to Mr. Sandeep or status is Closed"),
+                            "status" to Schema.string(description = "Work order status if visible (e.g. Closed, Completed, Open, Pending)"),
                             "remarks" to Schema.string(description = "Remarks or notes")
                         ),
-                        optionalProperties = listOf("requestDate", "category", "flatUnitLocation", "phoneNumber", "qidNumber", "pmRepName", "pmSigned", "tenantSigned", "handedOver", "remarks")
+                        optionalProperties = listOf("requestDate", "category", "flatUnitLocation", "phoneNumber", "qidNumber", "pmRepName", "pmSigned", "tenantSigned", "handedOver", "status", "remarks")
                     )
                 )
             )
@@ -371,10 +385,10 @@ class UniversalPhotoIngestService(private val context: Context) {
             val promptText = when (resolvedTarget) {
                 IngestTarget.KEYS -> buildPrompt("Key & Access Card Register (Form WSF-PMD-F-07)", hint)
                 IngestTarget.SPARE_KEYS -> buildPrompt("Office Spare Keys Inventory Sheet (Unit Code, Spare Key Count or NIL)", hint)
-                IngestTarget.KAHRAMAA -> buildPrompt("Kahramaa Utility & Meter Register (Unit Code, Kahramaa No., Electricity & Water Meters)", hint)
+                IngestTarget.KAHRAMAA -> buildPrompt("Kahramaa Utility & Meter Register (Unit Code, Kahramaa No., Electricity Meter No. & KWH LCD Reading, Water Meter No. & m3 Reading)", hint)
                 IngestTarget.VISITORS -> buildPrompt("PM Visitors Log (${OpsDateTime.currentYear()})", hint)
                 IngestTarget.MAINTENANCE -> buildPrompt("Maintenance Request Log", hint)
-                IngestTarget.WORK_ORDERS -> buildPrompt("Work Orders Log (WO#, Category, Flat, Description, PM Rep Mr. Shajith/Mr. Rodel Sign, Tenant Sign, Handed Over to Mr. Sandeep)", hint)
+                IngestTarget.WORK_ORDERS -> buildPrompt("Work Orders Log (WO#, Category, Flat, Description, PM Rep Mr. Shajith/Mr. Rodel Sign, Tenant Sign, Handed Over to Mr. Sandeep, Status — if Closed/Completed/Done, everything was done so set pmSigned=true, tenantSigned=true, handedOver=true)", hint)
                 IngestTarget.SPORTS, IngestTarget.AUTO -> buildPrompt("Padel & Football ${OpsDateTime.currentMonthLabel()} Log", hint)
             }
 
@@ -511,7 +525,7 @@ class UniversalPhotoIngestService(private val context: Context) {
                     }
                     ImportedWorkbookBundle(
                         maintenance = items,
-                        sheetDiagnostics = listOf("Photo -> Maintenance [AI] (${items.size} work orders)"),
+                        sheetDiagnostics = listOf("Photo -> Maintenance [AI] (${items.size} requests)"),
                         aiInsights = insights,
                         aiAnalysisUsed = true,
                         aiStatusNotice = "Extracted ${items.size} maintenance row(s) via Gemini Vision ($modelUsed)"
@@ -530,8 +544,9 @@ class UniversalPhotoIngestService(private val context: Context) {
                         val pmSigned = o.optBoolean("pmSigned", false)
                         val tenantSigned = o.optBoolean("tenantSigned", false)
                         val handedOver = o.optBoolean("handedOver", false)
+                        val statusRaw = o.optString("status", "").trim()
                         val todayIso = OpsDateTime.todayIso()
-                        WorkOrderEntity(
+                        val rawWo = WorkOrderEntity(
                             sn = nextWorkOrderSn + idx,
                             workOrderNumber = WorkOrderNumberNormalizer.normalize(o.optString("workOrderNumber", "")),
                             requestDate = dateRes.value,
@@ -554,6 +569,16 @@ class UniversalPhotoIngestService(private val context: Context) {
                             dateNeedsReview = dateRes.needsReview || !dateRes.isIso,
                             needsReview = true
                         )
+                        WorkOrderStatusHelper.applyClosedCompletion(rawWo, statusText = statusRaw).let { applied ->
+                            if (applied.isClosed) {
+                                val fallback = dateRes.value.ifBlank { todayIso }
+                                applied.copy(
+                                    pmSignedDate = applied.pmSignedDate.ifBlank { fallback },
+                                    tenantSignedDate = applied.tenantSignedDate.ifBlank { fallback },
+                                    handedOverDate = applied.handedOverDate.ifBlank { fallback }
+                                )
+                            } else applied
+                        }
                     }
                     ImportedWorkbookBundle(
                         workOrders = items,
@@ -564,13 +589,27 @@ class UniversalPhotoIngestService(private val context: Context) {
                     )
                 }
                 IngestTarget.KAHRAMAA -> {
+                    val hintUnit = Regex("""\b(?:MM?-)?[A-Z]\d{2}-\d{2}\b""", RegexOption.IGNORE_CASE)
+                        .find(hint)?.value?.let(::normalizeSpareUnitCode).orEmpty()
                     val items = (0 until rows.length()).mapNotNull { idx ->
                         val o = rows.getJSONObject(idx)
-                        val unitCode = normalizeSpareUnitCode(o.optString("unitCode", ""))
-                        if (unitCode.isBlank()) return@mapNotNull null
+                        val rawUnit = normalizeSpareUnitCode(o.optString("unitCode", ""))
                         val kmNo = o.optString("kahramaaNumber", "").trim().uppercase(Locale.ROOT)
                         val elecNo = o.optString("electricityMeterNumber", "").trim().uppercase(Locale.ROOT)
+                        val elecRead = o.optString("electricReadingKwh", "").trim().uppercase(Locale.ROOT)
                         val waterNo = o.optString("waterMeterNumber", "").trim().uppercase(Locale.ROOT)
+                        val waterRead = o.optString("waterReadingM3", "").trim().uppercase(Locale.ROOT)
+                        val hasMeterData = kmNo.isNotBlank() || elecNo.isNotBlank() || waterNo.isNotBlank() ||
+                            elecRead.isNotBlank() || waterRead.isNotBlank()
+                        val unitCode = rawUnit.ifBlank { hintUnit }.ifBlank {
+                            if (hasMeterData) "UNSPECIFIED" else ""
+                        }
+                        if (unitCode.isBlank()) return@mapNotNull null
+                        val combinedNotes = buildList {
+                            o.optString("notes", "").trim().takeIf { it.isNotBlank() }?.let { add(it.uppercase(Locale.ROOT)) }
+                            if (elecRead.isNotBlank()) add("ELEC KWH: $elecRead")
+                            if (waterRead.isNotBlank()) add("WATER M3: $waterRead")
+                        }.joinToString(" • ")
                         KahramaaAccountEntity(
                             unitCode = unitCode,
                             kahramaaNumber = kmNo,
@@ -578,7 +617,7 @@ class UniversalPhotoIngestService(private val context: Context) {
                             waterMeterNumber = waterNo,
                             accountHolderName = o.optString("accountHolderName", "").trim().uppercase(Locale.ROOT),
                             status = o.optString("status", "").trim().uppercase(Locale.ROOT),
-                            notes = o.optString("notes", "").trim().uppercase(Locale.ROOT),
+                            notes = combinedNotes,
                             needsReview = true
                         )
                     }

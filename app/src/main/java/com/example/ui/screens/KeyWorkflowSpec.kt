@@ -42,7 +42,10 @@ data class KeyFieldPolicy(
     val qidPlaceholder: String,
     val keyTypeLabel: String,
     val remarksLabel: String,
-    val remarksPlaceholder: String
+    val remarksPlaceholder: String,
+    val issuedByLabel: String = "Key Issued By (MR. NAME in CAPS, max 80)",
+    val showTCodeField: Boolean = false,
+    val requireTCode: Boolean = false
 ) {
     fun missingRequiredItems(
         flat: String,
@@ -53,11 +56,13 @@ data class KeyFieldPolicy(
         timeIn: String,
         timeInValid: Boolean,
         returnedBy: String,
-        statusKnown: Boolean
+        statusKnown: Boolean,
+        tCode: String = ""
     ): List<String> {
         val missing = mutableListOf<String>()
         if (flat.trim().isEmpty()) missing.add("Flat / Unit")
         if (issuedTo.trim().isEmpty()) missing.add(issuedToLabel.removeSuffix(" *").substringBefore(" ("))
+        if (requireTCode && tCode.trim().isEmpty()) missing.add("T-Code")
         if (!dateOutValid) missing.add("Valid Date Out")
         if (!statusKnown) missing.add("Key Status")
         if (requireReturnDetailsToSave) {
@@ -134,6 +139,17 @@ object KeyWorkflowRules {
         }
     }
 
+    fun normalizeTCodeInput(raw: String): String {
+        val compact = raw.trim().uppercase(Locale.ROOT).replace(Regex("[^A-Z0-9-]"), "")
+        if (compact.isBlank()) return ""
+        return when {
+            compact.startsWith("T-") -> compact
+            compact.startsWith("T") -> "T-" + compact.removePrefix("T").trimStart('-')
+            compact.firstOrNull()?.isDigit() == true -> "T-$compact"
+            else -> compact
+        }
+    }
+
     fun buildFieldPolicy(
         status: String,
         purpose: String,
@@ -165,63 +181,70 @@ object KeyWorkflowRules {
                 highlightQidForPurpose = false,
                 qidNeededTag = null,
                 issuedToLabel = when {
-                    isViewing -> "Visitor / Broker Name (required)"
-                    isTenantIssued || isMoveIn -> "Tenant / T-Code (required)"
+                    isViewing -> "Key Issued To (required, max 80)"
+                    isTenantIssued || isMoveIn -> "Tenant Name (required, max 80)"
+                    isMoveOut -> "Departing Tenant Name (required, max 80)"
                     isRefurbishment -> "Contractor / Team Name (required)"
                     isMaintenance -> "Technician / Contractor (required)"
                     else -> "Issued To (required, max 80)"
                 },
-                issuedToPlaceholder = "NAME OR T-CODE",
+                issuedToPlaceholder = if (isViewing) "STAFF / PERSON TAKING KEY" else "NAME OR T-CODE",
                 qidLabel = "QID / ID or Note (max 80)",
                 qidPlaceholder = "QID / PHONE / WORK ORDER",
                 keyTypeLabel = "Key / Card Count & Type (max 40)",
                 remarksLabel = "Return / Handover Remarks (max 240)",
-                remarksPlaceholder = "KEYS RETURNED IN GOOD CONDITION"
+                remarksPlaceholder = "KEYS RETURNED IN GOOD CONDITION",
+                showTCodeField = isTenantIssued || isMoveIn || isMoveOut,
+                requireTCode = isTenantIssued || isMoveIn || isMoveOut
             )
 
             isMoveOutStatus || (isMoveOut && !isTenantIssued) -> KeyFieldPolicy(
                 modeBadge = "MOVE-OUT • TENANT LEAVING",
-                modeGuidance = "Log departing tenant, returned keys collected, and add keys back to Office Spare stock.",
+                modeGuidance = "Log departing Tenant Name, Tenant T-Code, returned keys collected, and Office Spare update.",
                 showReturnSection = true,
                 requireReturnDetailsToSave = false,
                 highlightQidForPurpose = false,
                 qidNeededTag = null,
-                issuedToLabel = "Departing Tenant / Handover (required, max 80)",
-                issuedToPlaceholder = "TENANT NAME OR T-CODE",
+                issuedToLabel = "Departing Tenant Name (required, max 80)",
+                issuedToPlaceholder = "TENANT NAME",
                 qidLabel = "QID / Phone / Clearance Ref (max 80)",
                 qidPlaceholder = "QID / PHONE / CLEARANCE REF",
                 keyTypeLabel = "Keys / Cards Collected (max 40)",
                 remarksLabel = "Move-Out Remarks (max 240)",
-                remarksPlaceholder = "TENANT LEFT • MOVE-OUT KEYS COLLECTED"
+                remarksPlaceholder = "TENANT LEFT • MOVE-OUT KEYS COLLECTED",
+                showTCodeField = true,
+                requireTCode = true
             )
 
             isTenantIssued || isMoveIn -> KeyFieldPolicy(
                 modeBadge = "MOVE-IN • NEW TENANT HANDOVER",
-                modeGuidance = "Capture New Tenant / T-Code, ID/Contract note, key count, and Office Spare deduction.",
+                modeGuidance = "Capture New Tenant Name, Tenant T-Code, key count, and Office Spare deduction.",
                 showReturnSection = showReturnSection,
                 requireReturnDetailsToSave = false,
                 highlightQidForPurpose = true,
                 qidNeededTag = "QID / Contract Note",
-                issuedToLabel = "New Tenant Name / T-Code (required, max 80)",
-                issuedToPlaceholder = "TENANT NAME OR T-1234",
+                issuedToLabel = "New Tenant Name (required, max 80)",
+                issuedToPlaceholder = "TENANT FULL NAME",
                 qidLabel = "QID / Phone / Contract Note (recommended)",
-                qidPlaceholder = "QID / PHONE / T-CODE NOTE",
+                qidPlaceholder = "QID / PHONE / CONTRACT NOTE",
                 keyTypeLabel = "Keys & Cards Handed Over (max 40)",
                 remarksLabel = "Move-In Handover Remarks (max 240)",
-                remarksPlaceholder = "MOVE-IN • ISSUED TO NEW TENANT"
+                remarksPlaceholder = "MOVE-IN • ISSUED TO NEW TENANT",
+                showTCodeField = true,
+                requireTCode = true
             )
 
             isViewing -> KeyFieldPolicy(
                 modeBadge = "APARTMENT VIEWING CHECKOUT",
-                modeGuidance = "Capture Visitor/Broker name and QID or mobile before releasing the viewing key.",
+                modeGuidance = "Record Key Issued By and Key Issued To when releasing a viewing key.",
                 showReturnSection = showReturnSection,
                 requireReturnDetailsToSave = false,
-                highlightQidForPurpose = true,
-                qidNeededTag = "QID / Mobile for Viewing",
-                issuedToLabel = "Visitor / Broker Name (required, max 80)",
-                issuedToPlaceholder = "PROSPECT OR AGENT NAME",
-                qidLabel = "QID / ID Card / Phone (needed for Viewing)",
-                qidPlaceholder = "QID NUMBER OR PHONE",
+                highlightQidForPurpose = false,
+                qidNeededTag = null,
+                issuedToLabel = "Key Issued To (required, max 80)",
+                issuedToPlaceholder = "STAFF / PERSON TAKING KEY",
+                qidLabel = "ID / Phone / Note (optional, max 80)",
+                qidPlaceholder = "OPTIONAL NOTE",
                 keyTypeLabel = "Key / Access Card Type (max 40)",
                 remarksLabel = "Viewing Remarks (max 240)",
                 remarksPlaceholder = "ESCORTED / EXPECTED RETURN SAME DAY"

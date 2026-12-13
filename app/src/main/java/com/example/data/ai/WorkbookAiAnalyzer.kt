@@ -112,7 +112,7 @@ class WorkbookAiAnalyzer(private val context: Context) {
                                 items = Schema.integer(description = "0-based column index for numeric/key counts"),
                                 description = "0-based column index(es) holding spare key count or individual key-type columns to sum; empty array if none"
                             ),
-                            "statusColumnIndex" to Schema.integer(description = "0-based column index for status or availability text, or -1"),
+                            "statusColumnIndex" to Schema.integer(description = "0-based column index for status or availability text (including Work Order status such as Closed/Open/Pending), or -1"),
                             "notesColumnIndex" to Schema.integer(description = "0-based column index for notes/remarks, or -1"),
                             "spareMode" to Schema.enumeration(
                                 values = listOf("SINGLE_COUNT_COLUMN", "SUM_KEY_COLUMNS", "STATUS_TEXT_TO_COUNT", "AUTO_HEURISTIC"),
@@ -181,7 +181,7 @@ class WorkbookAiAnalyzer(private val context: Context) {
                 3. KAHRAMAA: Kahramaa Electricity & Water Utility Register — list of apartments/flats with Kahramaa account/contract number, electricity meter number, water meter number, account holder/tenant name, utility status (Active/Connected/Disconnected), and notes.
                 4. VISITORS: PM Visitors Log — daily dates with visitor count and apartment viewing count (skip SUM/TOTAL summary rows).
                 5. MAINTENANCE: Maintenance Request Log — SN, Date, Resident Name, Phone, Work Order (WO) number, QID, Flat Details, Request/Complaint Details (without PM/Tenant/Sandeep sign-off workflow columns).
-                6. WORK_ORDERS: Waseef Work Orders Register — Work Order (WO#) log covering requests like Key Duplication, Clubhouse Booking, Door Opening / Delivery, Unit Repair, or Compound / Waseef Works, tracking PM Representative Sign-off (Mr. Shajith / Mr. Rodel), Tenant Signature, Description, and Handover to Mr. Sandeep.
+                6. WORK_ORDERS: Waseef Work Orders Register — Work Order (WO#) log covering requests like Key Duplication, Clubhouse Booking, Door Opening / Delivery, Unit Repair, or Compound / Waseef Works, tracking PM Representative Sign-off (Mr. Shajith / Mr. Rodel), Tenant Signature, Description, Handover to Mr. Sandeep, and Status (a Work Order marked Closed/Completed/Done means all steps are done). Set statusColumnIndex if a Status column exists.
                 7. SPORTS: Padel & Football Court Bookings — SN, Sport (PADEL/FOOTBALL), Date, Time slot, Player Name, Unit Details, Discount, Reference No, Duration Played, Remarks.
                 8. IGNORE: Empty tabs, cover pages, charts/pivot helpers, or non-log reference tabs.
 

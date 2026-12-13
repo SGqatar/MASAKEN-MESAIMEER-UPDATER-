@@ -48,6 +48,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -174,6 +176,7 @@ fun KahramaaMoveInOutSheet(
     var isImportingElectric by remember { mutableStateOf(false) }
     var isImportingWater by remember { mutableStateOf(false) }
     var overwriteMasterMeters by remember { mutableStateOf(false) }
+    var autoScanOnPhotoAdded by remember { mutableStateOf(true) }
     var cameraPermissionMessage by remember { mutableStateOf<String?>(null) }
     var pendingCameraSlotIsElectric by remember { mutableStateOf<Boolean?>(null) }
     var pendingCameraTempFile by remember { mutableStateOf<File?>(null) }
@@ -225,7 +228,12 @@ fun KahramaaMoveInOutSheet(
                     val saved = onCopyCameraTempPhoto(tmpFile, isElec)
                     if (saved != null) {
                         cameraPermissionMessage = null
+                        val updatedElec = if (isElec) saved else electricPhotoPath
+                        val updatedWater = if (isElec) waterPhotoPath else saved
                         if (isElec) electricPhotoPath = saved else waterPhotoPath = saved
+                        if (autoScanOnPhotoAdded && aiState !is KahramaaMeterAiUiState.Scanning) {
+                            onScanMetersWithAi(updatedElec, updatedWater, parsedParts.canonicalUnitKey)
+                        }
                     } else {
                         cameraPermissionMessage = "Could not save captured camera photo."
                     }
@@ -279,7 +287,12 @@ fun KahramaaMoveInOutSheet(
                 val saved = onImportGalleryPhoto(uri, isElectric)
                 if (saved != null) {
                     cameraPermissionMessage = null
+                    val updatedElec = if (isElectric) saved else electricPhotoPath
+                    val updatedWater = if (isElectric) waterPhotoPath else saved
                     if (isElectric) electricPhotoPath = saved else waterPhotoPath = saved
+                    if (autoScanOnPhotoAdded && aiState !is KahramaaMeterAiUiState.Scanning) {
+                        onScanMetersWithAi(updatedElec, updatedWater, parsedParts.canonicalUnitKey)
+                    }
                 } else {
                     cameraPermissionMessage = "Could not import the selected image. Make sure it is a valid photo and available online if picked from Google Drive."
                 }
@@ -599,9 +612,11 @@ fun KahramaaMoveInOutSheet(
                             driveTag = "km_elec_drive_btn",
                             onCamera = { launchCameraCapture(true) },
                             onGallery = {
-                                electricGalleryPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
+                                runCatching {
+                                    electricGalleryPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }.onFailure { launchDriveOrFilesPicker(true) }
                             },
                             onDriveOrFiles = { launchDriveOrFilesPicker(true) },
                             modifier = Modifier.weight(1f)
@@ -616,14 +631,29 @@ fun KahramaaMoveInOutSheet(
                             driveTag = "km_water_drive_btn",
                             onCamera = { launchCameraCapture(false) },
                             onGallery = {
-                                waterGalleryPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
+                                runCatching {
+                                    waterGalleryPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                }.onFailure { launchDriveOrFilesPicker(false) }
                             },
                             onDriveOrFiles = { launchDriveOrFilesPicker(false) },
                             modifier = Modifier.weight(1f)
                         )
                     }
+
+                    FilterChip(
+                        selected = autoScanOnPhotoAdded,
+                        onClick = { autoScanOnPhotoAdded = !autoScanOnPhotoAdded },
+                        label = { Text("Auto-Read Meter When Photo Added") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = OpsObsidian,
+                            labelColor = OpsSteel,
+                            selectedContainerColor = OpsEmeraldDeep,
+                            selectedLabelColor = OpsEmerald
+                        ),
+                        modifier = Modifier.testTag("km_auto_scan_chip")
+                    )
 
                     SpringButton(
                         onClick = { onScanMetersWithAi(electricPhotoPath, waterPhotoPath, parsedParts.canonicalUnitKey) },
